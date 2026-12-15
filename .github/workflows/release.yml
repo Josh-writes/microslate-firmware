@@ -46,7 +46,25 @@ jobs:
             0xe000  "$BOOT_APP0" \
             0x10000 .pio/build/xteink_x4/firmware.bin
 
-          if curl -f -o crosspoint-app.bin https://typeslate.com/tools/crosspoint/firmware/app.bin; then
+          # CrossPoint half of the dual-boot image: our patched fork (it stores the other app's name and
+          # carries the way back to MicroSlate), never the stock upstream build. typeslate.com is the fallback.
+          CROSSPOINT_URL=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
+            https://api.github.com/repos/Josh-writes/crosspoint-reader-dual-boot/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^crosspoint-.*\\.bin$")) | .browser_download_url' | head -n 1)
+          rm -f crosspoint-app.bin
+          for URL in "$CROSSPOINT_URL" https://typeslate.com/tools/crosspoint/firmware/app.bin; do
+            [ -n "$URL" ] || continue
+            curl -fsSL -o crosspoint-app.bin "$URL" || continue
+            # An app-only image (0xE9 header) with the dual-boot patch (app names are stored under "ota_names").
+            if [ "$(head -c1 crosspoint-app.bin | od -An -tx1 | tr -d ' ')" = "e9" ] && grep -aq ota_names crosspoint-app.bin; then
+              echo "Using CrossPoint from $URL"
+              break
+            fi
+            echo "Skipping $URL: not the dual-boot CrossPoint build"
+            rm -f crosspoint-app.bin
+          done
+
+          if [ -f crosspoint-app.bin ]; then
             esptool.py --chip esp32c3 merge_bin \
               --flash_mode dio --flash_size 16MB \
               -o dualboot-${{ github.ref_name }}.bin \
@@ -57,7 +75,7 @@ jobs:
               0x500000 crosspoint-app.bin
             echo "DUALBOOT_BUILT=true" >> $GITHUB_ENV
           else
-            echo "CrossPoint app.bin not on website yet, skipping dual-boot build"
+            echo "CrossPoint app.bin not found, skipping dual-boot build"
             echo "DUALBOOT_BUILT=false" >> $GITHUB_ENV
           fi
 

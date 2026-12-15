@@ -46,7 +46,15 @@ jobs:
             0xe000  "$BOOT_APP0" \
             0x10000 .pio/build/xteink_x4/firmware.bin
 
-          if curl -f -o crosspoint-app.bin https://typeslate.com/tools/crosspoint/firmware/app.bin; then
+          CROSSPOINT_URL=$(curl -fsSL https://api.github.com/repos/crosspoint-reader/crosspoint-reader/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^crosspoint-.*-x3-x4\\.bin$")) | .browser_download_url' | head -n 1)
+          if [ -n "$CROSSPOINT_URL" ] && curl -fsSL -o crosspoint-app.bin "$CROSSPOINT_URL"; then
+            echo "Downloaded CrossPoint from $CROSSPOINT_URL"
+          elif curl -fsSL -o crosspoint-app.bin https://typeslate.com/tools/crosspoint/firmware/app.bin; then
+            echo "Downloaded CrossPoint from typeslate.com fallback"
+          fi
+
+          if [ -f crosspoint-app.bin ]; then
             esptool.py --chip esp32c3 merge_bin \
               --flash_mode dio --flash_size 16MB \
               -o dualboot-${{ github.ref_name }}.bin \
@@ -57,7 +65,7 @@ jobs:
               0x500000 crosspoint-app.bin
             echo "DUALBOOT_BUILT=true" >> $GITHUB_ENV
           else
-            echo "CrossPoint app.bin not on website yet, skipping dual-boot build"
+            echo "CrossPoint app.bin not found, skipping dual-boot build"
             echo "DUALBOOT_BUILT=false" >> $GITHUB_ENV
           fi
 

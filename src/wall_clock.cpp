@@ -38,17 +38,23 @@ std::atomic<bool> g_netFresh{false};
 enum : uint8_t { kNtpIdle, kNtpLooking, kNtpSet, kNtpFailed };
 std::atomic<uint8_t> g_ntp{kNtpIdle};
 uint32_t g_ntpRetryAt = 0;                  // millis(): after a failed lookup, the next try
-char g_ntpA[48] = "", g_ntpB[48] = "";      // the addresses SNTP was given (it keeps the pointers)
+char g_ntp1[48] = "", g_ntp2[48] = "", g_ntp3[48] = "";   // the addresses SNTP was given (it keeps the pointers)
+
+// Time servers that answer worldwide, in order: SNTP moves to the next when one does not answer. pool.ntp.org gave a
+// server that never answered and time.google.com is blocked on some networks (2026-12-19: 95 s to the first time,
+// the sync gave up with "Date not set"); these three answered there.
+constexpr const char* kNtpNames[3] = {"time.windows.com", "time.apple.com", "time.cloudflare.com"};
 
 void ntpTask(void*) {
-  IPAddress a, b;
-  const bool okA = Network.hostByName("pool.ntp.org", a) == 1;
-  const bool okB = Network.hostByName("time.google.com", b) == 1;
-  if (okA || okB) {
-    snprintf(g_ntpA, sizeof(g_ntpA), "%s", (okA ? a : b).toString().c_str());
-    snprintf(g_ntpB, sizeof(g_ntpB), "%s", okA && okB ? b.toString().c_str() : "");
-    configTime(0, 0, g_ntpA, g_ntpB[0] ? g_ntpB : nullptr);
-    DBG_PRINTF("[CLOCK] time servers %s %s\n", g_ntpA, g_ntpB);
+  char* slot[3] = {g_ntp1, g_ntp2, g_ntp3};
+  int n = 0;
+  for (const char* name : kNtpNames) {
+    IPAddress ip;
+    if (Network.hostByName(name, ip) == 1) snprintf(slot[n++], 48, "%s", ip.toString().c_str());
+  }
+  if (n > 0) {
+    configTime(0, 0, g_ntp1, n > 1 ? g_ntp2 : nullptr, n > 2 ? g_ntp3 : nullptr);
+    DBG_PRINTF("[CLOCK] time servers %s %s %s\n", g_ntp1, g_ntp2, g_ntp3);
     g_ntp.store(kNtpSet);
   } else {
     DBG_PRINTF("[CLOCK] time servers not found\n");

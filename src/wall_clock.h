@@ -8,8 +8,8 @@
 // where the system clock keeps running. Until then the notes keep the card clock in file_manager.cpp.
 //
 // The system time is set from the chip at boot. The internet time is asked for whenever Wi-Fi is connected (sync,
-// transfer, update). The cloud code still waits for the internet time (netTimeSeen), so a wrong chip time never
-// reaches a sync.
+// transfer, update). The sync takes the time once it is known: the chip's time counts only after MicroSlate set it
+// from the internet, so a restart does not make the next sync wait for a time server.
 namespace wallclock {
 
 void begin();            // at boot, before the SD card: the chip's time becomes the system time when it is valid and

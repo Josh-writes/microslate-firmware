@@ -56,7 +56,7 @@ class DeviceTransport : public Transport {
   bool begin(const HttpRequest& req) override;
   bool poll(HttpResponse& out) override;
   void cancel() override;
-  // Memory policy for TLS: while a sync runs, allocations of 256 B and up (and all of mbedTLS) come from PSRAM.
+  // Memory policy for TLS: while a sync runs, allocations of 16 B and up (and all of mbedTLS) come from PSRAM.
   static void psramBegin();
   static void psramEnd();
   // Drop the kept-alive TLS connection (frees its memory). Call when no request is in flight.

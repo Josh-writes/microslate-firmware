@@ -227,6 +227,7 @@ void close() {
 
 const char* version() { return MS_FIRMWARE_VERSION; }
 bool supported() { return kDevice != nullptr; }
+const char* device() { return kDevice ? kDevice : ""; }
 
 int latestRelease(char* out, size_t n) {
   if (n) out[0] = '\0';

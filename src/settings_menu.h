@@ -15,6 +15,7 @@ enum class SettingKind {
   None,        // no such row
   Value,       // a value to step through: Back / Prev / Next (Esc / Left / Right; Enter steps forward)
   Opens,       // opens its own screen: Back / Open (Enter or Right)
+  Info,        // a value shown only (Display > Screen): Back
   SavedWifi,   // a saved network: Back / Prefer / Forget
   AddWifi,     // "+ Add a network": Back / Open (Enter)
 };
@@ -28,8 +29,8 @@ void settingStep(int tab, int row, int dir);                   // Value rows: di
 void settingOpen(int tab, int row);                            // Opens and AddWifi rows
 int settingWifiIndex(int tab, int row);                        // SavedWifi rows: index in the saved list, else -1
 
-// The editor menu (Ctrl+M) shares these rows: Writing mode, Font size, Word count, Focus mode, Keyboard layout,
-// Spellcheck and Autocorrect (builds with a word list), then Shortcuts, which opens its page.
+// The editor menu (Ctrl+M) shares these rows: Writing mode, Font size, Word count, Focus mode, Frontlight (devices
+// with one), Keyboard layout, Spellcheck and Autocorrect (builds with a word list), then Shortcuts, which opens its page.
 int editorMenuRows();
 bool editorMenuOpensPage(int row);   // the Shortcuts row (drawn with ">")
 const char* editorMenuLabel(int row);

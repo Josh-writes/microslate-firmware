@@ -1,0 +1,63 @@
+name: Fast refresh report
+description: Tell us which Fast setting looks right on your screen (X4 Pro, X4 Classic beta screens)
+title: "Fast refresh report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing. On screens we could not tune ourselves, MicroSlate offers Clean and Fast 1, 2, 3 (beta).
+        Ctrl+E steps through them; the editor header shows which one is on. Type a paragraph with each and tell us
+        how it looks. If the screen ever looks wrong, press Ctrl+E until the header says "Refresh: Clean".
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options:
+        - Xteink X4 Pro
+        - Xteink X4 Classic
+        - reTerminal Sticky
+        - reTerminal E1001
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: screen
+    attributes:
+      label: Screen
+      description: Settings > Display > Screen, exactly as shown (for example "UC8279 0x68" or "SSD1677").
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MicroSlate version
+      placeholder: "3.0.6"
+    validations:
+      required: true
+  - type: dropdown
+    id: best
+    attributes:
+      label: Which setting looks best for typing?
+      options:
+        - Fast 1
+        - Fast 2
+        - Fast 3
+        - None of the Fast settings; I use Clean
+    validations:
+      required: true
+  - type: checkboxes
+    id: problems
+    attributes:
+      label: What did you see? (tick all that apply)
+      options:
+        - label: Fast 1 leaves ghosting (faint traces of old text)
+        - label: Fast 2 leaves ghosting
+        - label: Fast 3 leaves ghosting
+        - label: Letters look faint or grey on a Fast setting
+        - label: The screen flashed, went blank or showed noise
+        - label: Clean looks fine
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: How long you typed with each, room light, a photo if you can.

@@ -11,6 +11,8 @@
 #include "../update/update_notice.h"
 #include "../settings_menu.h"
 #include "../sync/cloud_service.h"
+#include "../key_latency.h"
+#include "../update/fw_update.h"
 
 #include <Arduino.h>
 #include <DNSServer.h>
@@ -20,6 +22,10 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_random.h>
+#if !defined(RELEASE_BUILD)
+#include <esp_ota_ops.h>
+#include <esp_task_wdt.h>
+#endif
 
 #include <cstring>
 #include <string>
@@ -271,8 +277,114 @@ void handleRequest() {
   sendPlain(404, "MicroSlate: add the code shown on the Transfer screen to the address, for example microslate.local/abcd");
 }
 
+#if defined(MS_KEY_LATENCY)
+// Test builds only (key_latency.h, Ctrl+Alt+U): http://microslate.local/latency.log is the [LAT] log, no code needed;
+// ?clear=1 empties it once the PC has its copy.
+void sendLatencyLog() {
+  registerActivity();
+  if (g_server->hasArg("clear")) {
+    auto c = SdMan.open(keylat::kLatencyLog, O_WRONLY | O_CREAT | O_TRUNC);
+    if (c) c.close();
+    sendPlain(200, "cleared\n");
+    return;
+  }
+  auto f = SdMan.open(keylat::kLatencyLog, O_RDONLY);
+  if (!f) { sendPlain(404, "no latency.log yet\n"); return; }
+  g_server->sendHeader("Cache-Control", "no-store");
+  g_server->setContentLength(f.size());
+  g_server->send(200, "text/plain; charset=utf-8", "");
+  uint8_t buf[1024];
+  WiFiClient client = g_server->client();
+  while (f.available()) {
+    const int n = f.read(buf, sizeof(buf));
+    if (n <= 0 || client.write(buf, n) != (size_t)n) break;
+  }
+  f.close();
+}
+#endif
+
+#if !defined(RELEASE_BUILD)
+// Wi-Fi install, test and debug builds only (never RELEASE_BUILD): with the Transfer screen open, the PC sends a
+// firmware image to POST /<code>/firmware?device=<x4pro|sticky|e1001|x4c> (multipart field "file"; script:
+// MicroSlate-workspace/scripts/wifi-install.ps1). Same checks as Firmware update: the device name must match, the image
+// must start with this chip's header, esp_ota_end verifies it; then it goes into the other app slot and the device
+// restarts on it. A failed or interrupted send leaves the running firmware as it was. It replaces a reader in the
+// other slot without the automatic reader download that Firmware update sets up.
+esp_ota_handle_t g_ota = 0;
+bool g_otaOpen = false;
+const char* g_otaErr = nullptr;
+size_t g_otaLen = 0;
+uint32_t g_restartAt = 0;
+
+void firmwareChunk() {
+  registerActivity();
+  // The whole upload (3-4 MB, ~30-60 s) runs inside one handleClient(): without this the loop task's 30 s watchdog
+  // restarts the device mid-install (seen 2026-12-12).
+  esp_task_wdt_reset();
+  HTTPUpload& u = g_server->upload();
+  if (u.status == UPLOAD_FILE_START) {
+    if (g_otaOpen) esp_ota_abort(g_ota);
+    g_otaOpen = false;
+    g_otaLen = 0;
+    g_otaErr = nullptr;
+    if (!g_server->hasArg("device") || g_server->arg("device") != fwupdate::device() || !fwupdate::device()[0]) {
+      g_otaErr = "wrong device";
+      return;
+    }
+    const esp_partition_t* slot = esp_ota_get_next_update_partition(nullptr);
+    if (!slot || esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &g_ota) != ESP_OK) { g_otaErr = "no update slot"; return; }
+    g_otaOpen = true;
+    // Unlike Firmware update, no automatic reader download afterwards (Josh, 2026-12-12): a reader in this slot is
+    // simply gone; Settings > Wi-Fi > Reader offers it again when wanted.
+    DBG_PRINTF("[XFER] firmware: receiving into %s\n", slot->label);
+  } else if (u.status == UPLOAD_FILE_WRITE) {
+    if (!g_otaOpen || g_otaErr) return;
+    if (g_otaLen == 0) {
+      uint8_t hdr[16];
+      const esp_partition_t* running = esp_ota_get_running_partition();
+      if (u.currentSize < 16 || !running || esp_partition_read(running, 0, hdr, sizeof(hdr)) != ESP_OK ||
+          u.buf[0] != 0xE9 || memcmp(u.buf + 12, hdr + 12, 2) != 0) {
+        g_otaErr = "not a firmware image for this chip";
+        return;
+      }
+    }
+    if (esp_ota_write(g_ota, u.buf, u.currentSize) != ESP_OK) { g_otaErr = "write failed"; return; }
+    if ((g_otaLen + u.currentSize) / (512 * 1024) != g_otaLen / (512 * 1024))
+      DBG_PRINTF("[XFER] firmware: %u KB\n", (unsigned)((g_otaLen + u.currentSize) / 1024));
+    g_otaLen += u.currentSize;
+  } else if (u.status == UPLOAD_FILE_END) {
+    if (!g_otaOpen || g_otaErr) return;
+    g_otaOpen = false;
+    if (esp_ota_end(g_ota) != ESP_OK) { g_otaErr = "image check failed"; return; }
+    const esp_partition_t* slot = esp_ota_get_next_update_partition(nullptr);
+    if (!slot || esp_ota_set_boot_partition(slot) != ESP_OK) g_otaErr = "could not switch slots";
+  } else if (u.status == UPLOAD_FILE_ABORTED) {
+    g_otaErr = "upload stopped";
+  }
+}
+
+void firmwareDone() {
+  registerActivity();
+  if (g_otaOpen) { esp_ota_abort(g_ota); g_otaOpen = false; if (!g_otaErr) g_otaErr = "incomplete"; }
+  if (g_otaErr || g_otaLen == 0) {
+    DBG_PRINTF("[XFER] firmware refused: %s\n", g_otaErr ? g_otaErr : "empty");
+    sendPlain(400, (std::string("not installed: ") + (g_otaErr ? g_otaErr : "empty") + "\n").c_str());
+    return;
+  }
+  DBG_PRINTF("[XFER] firmware installed, %u bytes: restarting\n", (unsigned)g_otaLen);
+  sendPlain(200, (std::string("installed ") + std::to_string(g_otaLen) + " bytes, restarting\n").c_str());
+  g_restartAt = (millis() + 1500) | 1;   // let the reply go out first
+}
+#endif
+
 bool startServer() {
   g_server = new WebServer(80);
+#if !defined(RELEASE_BUILD)
+  g_server->on((std::string("/") + g_code + "/firmware").c_str(), HTTP_POST, firmwareDone, firmwareChunk);
+#endif
+#if defined(MS_KEY_LATENCY)
+  g_server->on("/latency.log", HTTP_GET, sendLatencyLog);
+#endif
   if (g_picture) g_server->on((std::string("/") + g_code + "/picture").c_str(), HTTP_POST, pictureDone, pictureChunk);
   g_server->onNotFound(handleRequest);
   g_server->begin();
@@ -425,6 +537,13 @@ void loop() {
     case Phase::Ready:
       if (g_dns) g_dns->processNextRequest();
       if (g_server) for (int i = 0; i < 8; i++) g_server->handleClient();
+#if !defined(RELEASE_BUILD)
+      if (g_restartAt && (int32_t)(millis() - g_restartAt) >= 0) {
+        stopServer();
+        Serial.flush();
+        esp_restart();
+      }
+#endif
       if (!g_hotspot && WiFi.status() != WL_CONNECTED) {   // the network went away
         stopServer();
         DBG_PRINTLN("[XFER] Wi-Fi lost");

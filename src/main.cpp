@@ -37,6 +37,7 @@
 #include "update/readers.h"
 #include "update/update_notice.h"
 #include "editor_prof.h"
+#include "key_latency.h"
 #include "keyboard_layout.h"
 #include "frontlight.h"
 #include "screen_refresh.h"
@@ -122,6 +123,7 @@ bool deleteSelectMode = false;   // the notes list is ticking notes to delete (D
 WritingMode writingMode = WritingMode::NORMAL;
 FontSize fontSize = FontSize::LARGE;
 bool showWordCount = true;
+uint8_t editorCursorStyle = 0;   // Settings > Editor > Cursor: 0 Block, 1 Thin bar, 2 Cell block
 
 // --- Screen update ---
 // Turns currentOrientation (fixed on some boards) into the renderer's orientation.
@@ -141,6 +143,7 @@ static void updateScreen() {
   if (!screenDirty) return;
   screenDirty = false;
   touchTargetsClear();  // list screens re-register their rows as they draw
+  if (currentState != UIState::TEXT_EDITOR) editorFrameMemoInvalidate();   // the editor's next frame is drawn whole
 
   // Bottom-bar focus belongs to one screen; never carry it to the next.
   static UIState lastDrawnState = UIState::MAIN_MENU;
@@ -164,8 +167,15 @@ static void updateScreen() {
     // Measure ordinary English (spaces and narrow letters included), not the alphabet,
     // which is wider than real prose and made lines wrap early.
     static const char* kSample = "the of and to in is that it was for on are as with his they at be this from i have or by one had not but what all were when we there can an your which their said if do will each about how up out them then she many some so these would other into has more her two like him see time could no make than first been its who now people my made over did down only way find use may water long little very after words called just where most know get through back much before go good new write our used me man too any day same right look think also around another came come work three word must because does part even place well such here take why help put different away again off went old number great tell men say small every found still between name should home big give air line set own under read last never us left end along while might next sound below saw something thought both few those always looked show large often together asked house don't world going want school important until form food keep children feet land side without boy once animals life enough took sometimes four head above kind began almost live page got earth need far hand high year mother light country father let night picture being study second soon story since white ever paper hard near sentence better best across during today however sure knew it's try told young sun thing whole hear example heard several change answer room sea against top turned learn point city play toward five using himself usually";
-    int avgCharW = renderer.getTextAdvanceX(editorFontId(fontSize), kSample) / (int)strlen(kSample);
-    if (avgCharW > 0) charsPerLine = textAreaWidth / avgCharW;
+    // Measured once per font and width, not on every frame (a ~1,600-character sample).
+    static int sampleFont = -1, sampleWidth = -1, sampleChars = 0;
+    if (editorFontId(fontSize) != sampleFont || textAreaWidth != sampleWidth) {
+      sampleFont = editorFontId(fontSize);
+      sampleWidth = textAreaWidth;
+      int avgCharW = renderer.getTextAdvanceX(sampleFont, kSample) / (int)strlen(kSample);
+      sampleChars = avgCharW > 0 ? textAreaWidth / avgCharW : 0;
+    }
+    if (sampleChars > 0) charsPerLine = sampleChars;
   }
   {
     // Wrap by real glyph widths so a word that fits is never cut off at the edge. Set before the chars-per-line
@@ -185,6 +195,7 @@ static void updateScreen() {
     editorSetPixelWrap(renderer.getScreenWidth() - 20 - 6, advW, fb);
   }
   editorSetCharsPerLine(charsPerLine);
+  refresh::beforeDraw(currentState == UIState::TEXT_EDITOR && editorWritingSurface());
 
   switch (currentState) {
     case UIState::MAIN_MENU:         drawMainMenu(renderer, gpio); break;
@@ -208,7 +219,12 @@ static void updateScreen() {
         drawCloudNotice(renderer, gpio, "This note is too large to open", sub);
       } else drawFileBrowser(renderer, gpio);
       break;
-    case UIState::TEXT_EDITOR:       drawTextEditor(renderer, gpio); break;
+    case UIState::TEXT_EDITOR:
+      MS_LAT(onDrawStart());
+      drawTextEditor(renderer, gpio);
+      MS_LAT(onPushed());
+      if (!renderer.isRefreshing()) MS_LAT(onIdle(display.controllerName()));   // a panel that blocks until done
+      break;
     case UIState::RENAME_FILE:       drawRenameScreen(renderer, gpio); break;
     case UIState::SETTINGS:          drawSettingsMenu(renderer, gpio); break;
     case UIState::BLUETOOTH_SETTINGS: drawBluetoothSettings(renderer, gpio); break;
@@ -275,12 +291,14 @@ void setup() {
   display.begin();
   light::begin();
   refresh::begin();
+  MS_LAT(begin(display.controllerName()));
 
   renderer.setFadingFix(true);  // Power down display analog circuits after each refresh — reduces idle drain
   rendererSetup(renderer);
 
   // Load the UI settings early so the startup screen uses the saved orientation
   uiprefs::load();
+  refresh::applyCursor();   // the cursor style of the refresh mode in use
   applyOrientation();
 
   editorInit();
@@ -293,6 +311,7 @@ void setup() {
   // NVS wiped by a firmware flash: take the settings from the SD copy
   if (uiprefs::restoreFromSd()) {
     applyOrientation();
+    refresh::applyCursor();
     DBG_PRINTLN("UI prefs restored from SD backup");
   }
   keyboardLayoutsInit(uiprefs::layoutFile(), uiprefs::legacyLayout());   // reads /microslate/layouts on the SD card
@@ -660,6 +679,23 @@ void renderSleepScreen() {
   delay(500);
 }
 
+#if defined(MS_PANEL_DIAG)
+// Panel check (the _debug envs of the X4 Pro): the boot probe runs before the PC has opened the USB port, so its
+// verdict and the driver it picked are printed again every 5 s.
+static void panelDiagReport() {
+  static uint32_t last = 0;
+  if (millis() - last < 5000) return;
+  last = millis();
+  const auto& d = freeink::getXteinkDisplayProbeDiag();
+  static const char* kVerdicts[] = {"default controller", "UltraChip", "inconclusive (default)"};
+  DBG_PRINTF("[PANEL] driver=%s probe=%s VER=%02X %02X %02X %02X %02X FLG=%02X promoted=%d variant=%02X MTP0=%s quick=%d\n",
+             display.controllerName() ? display.controllerName() : "?", !d.valid ? "not run" : d.verdict < 3 ? kVerdicts[d.verdict] : "?", d.ver[0],
+             d.ver[1], d.ver[2], d.ver[3], d.ver[4], d.flg, (int)d.promoted,
+             (unsigned)BoardConfig::ACTIVE.displayControllerVariant, d.mtpValid ? (d.mtp[0] == 0xA5 ? "A5" : "other") : "-",
+             (int)display.supportsQuickRefresh());
+}
+#endif
+
 void loop() {
   // Feed the hardware watchdog every iteration. If the loop ever wedges for >30s
   // this stops firing and the chip reboots cleanly instead of freezing.
@@ -725,6 +761,9 @@ void loop() {
   cloud::loop();
   fileManagerClockPoll();   // the internet time: on to the clock chip, notes dated ahead of it re-dated
   editorProfReport();
+#if defined(MS_PANEL_DIAG)
+  panelDiagReport();
+#endif
   if (currentState != UIState::TEXT_EDITOR && !renderer.isRefreshing()) fileManagerPoll();
   safetyProbePoll();   // timing builds only: the safety audit's serial commands
   {
@@ -854,24 +893,48 @@ void loop() {
 
   // Poll display refresh — non-blocking check of BUSY pin
   if (renderer.isRefreshing()) {
-    renderer.pollRefresh();
+    if (renderer.pollRefresh()) MS_LAT(onIdle(display.controllerName()));
   }
 
   // Don't start a new screen update while display is still refreshing
+  bool drewScreen = false;
   if (screenDirty && !renderer.isRefreshing()) {
     updateScreen();
+    drewScreen = true;
+  }
+  // Panel idle policy: power down after a pause, redraw a held header, full clean on request (screen_refresh.cpp).
+  refresh::loop(renderer.isRefreshing() || screenDirty || drewScreen);
+#if defined(MS_KEY_LATENCY)
+  {
+    // The timing log goes to the card once the panel has been quiet for 3 s, never during a typing refresh.
+    static uint32_t quietSince = 0;
+    if (renderer.isRefreshing() || screenDirty || drewScreen) quietSince = millis();
+    else if (keylat::logPending() && millis() - quietSince >= 3000) keylat::flushLog();
+    if (keylat::notePending() && currentState == UIState::TEXT_EDITOR) {
+      editorFrameMemoInvalidate();   // the header is drawn again, with or without the note
+      screenDirty = true;
+    }
+  }
+#endif
+
+  if (refresh::noteExpired() && currentState == UIState::TEXT_EDITOR) {   // Ctrl+E's header note ran out
+    editorFrameMemoInvalidate();
+    screenDirty = true;
   }
 
   uiprefs::saveIfChanged();   // NVS and the SD copy, only after a change
 
-  // Check for idle timeout (skip while WiFi sync is active). Text the card does not hold (card gone, or a save that
-  // failed) keeps the device awake with the warning; it tries again after another idle period.
-  if (!isWifiSyncActive() && !fwupdate::keepAwake() && !readers::keepAwake() && !updnotice::busy()
+  // Check for idle timeout. The Sync screen sleeps too once nothing runs on it: a sync or sign-in in progress holds the
+  // timer, so the 5 minutes start when it ends (left open, it kept Wi-Fi on for hours). Text the card does not hold
+  // (card gone, or a save that failed) keeps the device awake with the warning; it tries again after another idle period.
+  if (isWifiSyncActive() && !cloud::networkQuiet()) registerActivity();
+  if (!fwupdate::keepAwake() && !readers::keepAwake() && !updnotice::busy()
       && millis() - lastActivityTime > IDLE_TIMEOUT) {
     if (noteLeftUnsaved()) {
       if (!editorSdWarn) showUnsavedWarning(1);
       registerActivity();
     } else {
+      if (isWifiSyncActive()) wifiSyncStop();   // closed as its Back closes it: Wi-Fi off
       enterDeepSleep(SleepReason::IDLE_TIMEOUT);
     }
   }
@@ -883,7 +946,8 @@ void loop() {
   // Stay at fast polling for 2s after any activity for snappy consecutive presses.
   static constexpr unsigned long ACTIVE_WINDOW_MS = 2000;
   bool recentlyActive = (millis() - lastInputTime) < ACTIVE_WINDOW_MS;
-  delay((hadActivity || screenDirty || recentlyActive) ? 10 : 50);
+  // Typing in the editor: a key waits at most 2 ms for the loop, not 10.
+  delay(recentlyActive && currentState == UIState::TEXT_EDITOR ? 2 : (hadActivity || screenDirty || recentlyActive) ? 10 : 50);
 }
 
 bool displayCaughtUp() { return !screenDirty && !renderer.isRefreshing(); }

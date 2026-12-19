@@ -12,6 +12,8 @@
 #include "sleep/sleep_screen.h"
 #include "spell/spell_service.h"
 #include "frontlight.h"
+#include "screen_refresh.h"
+#include "key_latency.h"
 #include "settings_menu.h"
 #include "ui_renderer.h"
 
@@ -164,6 +166,10 @@ static KeyEvent inputQueue[INPUT_QUEUE_SIZE];
 static int queueHead = 0;
 static int queueTail = 0;
 static volatile bool queueFull = false;
+#if defined(MS_KEY_LATENCY)
+static uint32_t inputArrivalUs[INPUT_QUEUE_SIZE];   // when each queued event arrived
+static uint32_t lastDequeuedArrivalUs = 0;
+#endif
 
 // --- CapsLock state ---
 static bool capsLockOn = false;
@@ -219,6 +225,9 @@ void enqueueKeyEvent(uint8_t keyCode, uint8_t modifiers, bool pressed) {
     inputQueue[queueHead].keyCode = keyCode;
     inputQueue[queueHead].modifiers = modifiers;
     inputQueue[queueHead].pressed = pressed;
+#if defined(MS_KEY_LATENCY)
+    inputArrivalUs[queueHead] = micros();
+#endif
     queueHead = (queueHead + 1) % INPUT_QUEUE_SIZE;
     if (queueHead == queueTail) queueFull = true;
   }
@@ -230,6 +239,9 @@ static KeyEvent dequeueKeyEvent() {
   noInterrupts();
   if (!isQueueEmpty()) {
     event = inputQueue[queueTail];
+#if defined(MS_KEY_LATENCY)
+    lastDequeuedArrivalUs = inputArrivalUs[queueTail];
+#endif
     queueTail = (queueTail + 1) % INPUT_QUEUE_SIZE;
     queueFull = false;
   }
@@ -241,6 +253,13 @@ char hidToAscii(uint8_t hid, uint8_t modifiers) {
   const char* text = keyboardLayoutQwertyText(hid, modifiers, capsLockOn);
   if (!text || text[0] == '\0' || text[1] != '\0') return 0;
   return text[0];
+}
+
+char hidToAsciiLayout(uint8_t hid, uint8_t modifiers) {
+  const char* text = keyboardLayoutText(hid, modifiers, capsLockOn);
+  if (!text || text[0] == '\0' || text[1] != '\0') return 0;
+  const unsigned char c = static_cast<unsigned char>(text[0]);
+  return c < 0x80 ? static_cast<char>(c) : 0;
 }
 
 // Handle the in-document find overlay. Enter searches / finds next, Esc closes,
@@ -747,10 +766,16 @@ static uint8_t barKey(int idx, uint8_t third, uint8_t fourth) {
   }
 }
 
+bool editorWritingSurface() {
+  return !editorMenu && !spellMenu && !editorExitPrompt && !editorFindMode && !editorSdWarn && !touchEditorMenuIsOpen();
+}
+
 static void dispatchEvent(const KeyEvent& event) {
   if (!event.pressed) return;
   DBG_PRINTF("[KEY] 0x%02x mods 0x%02x screen %d delete-ask %d select %d\n", event.keyCode, event.modifiers,
              (int)currentState, (int)deleteConfirmPending, (int)deleteSelectMode);
+
+  if (currentState == UIState::TEXT_EDITOR) refresh::noteKey();   // the next editor frame carries this key
 
   // Win/Cmd + key is a system shortcut, never text (the MX Keys Mini's F-row sends Win+H
   // and Win+Shift+S). Win+Space switches the keyboard layout in the editor, as on a PC;
@@ -768,6 +793,21 @@ static void dispatchEvent(const KeyEvent& event) {
       keyboardLayoutShortcutLetter(event.keyCode) == 'b') {
     light::cycle(1);
     if (currentState == UIState::SETTINGS) screenDirty = true;   // the Frontlight row shows the new step
+    return;
+  }
+
+  // Ctrl+E on any screen: Clean <-> Fast refresh (devices with the choice); the editor header says which for a moment.
+  if (refresh::present() && isCtrl(event.modifiers) && !isAltGr(event.modifiers) &&
+      keyboardLayoutShortcutLetter(event.keyCode) == 'e') {
+    refresh::toggle();
+    if (currentState == UIState::TEXT_EDITOR) editorFrameMemoInvalidate();   // the header shows the note
+    screenDirty = true;   // the Settings Refresh row, or the editor header
+    return;
+  }
+
+  // Ctrl+R on any screen: one full clean refresh (run by the main loop once the panel is idle).
+  if (isCtrl(event.modifiers) && !isAltGr(event.modifiers) && keyboardLayoutShortcutLetter(event.keyCode) == 'r') {
+    refresh::requestClean();
     return;
   }
 
@@ -1387,9 +1427,23 @@ int processAllInput() {
   int processedCount = 0;
   while (!isQueueEmpty()) {
     KeyEvent event = dequeueKeyEvent();
+#if defined(MS_KEY_LATENCY)
+    if (keylat::onKeyEvent(event.keyCode, event.modifiers, event.pressed)) {   // Ctrl+Alt+U
+      if (keylat::st().sendRequested) {   // the log to the card, then Transfer (the note saved first)
+        keylat::st().sendRequested = false;
+        keylat::flushLog();
+        if (currentState == UIState::TEXT_EDITOR) transferOpenNote();
+        else if (currentState != UIState::TRANSFER) transfer::open(nullptr, UIState::MAIN_MENU);
+      }
+      continue;
+    }
+#endif
     keyRepeat.onEvent(event.keyCode, event.modifiers, event.pressed, millis());
     if (event.pressed) keyRepeatState = currentState;
     dispatchEvent(event);
+#if defined(MS_KEY_LATENCY)
+    if (event.pressed) MS_LAT(onKeyApplied(lastDequeuedArrivalUs));
+#endif
     // An accent key waits for the next key and never repeats.
     if (event.pressed && keyboardLayoutDeadPending()) keyRepeat.cancel();
     processedCount++;

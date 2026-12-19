@@ -18,6 +18,7 @@ extern WritingMode writingMode;
 extern FontSize fontSize;
 extern bool showWordCount;
 extern bool newNotesMd;
+extern uint8_t editorCursorStyle;
 
 namespace uiprefs {
 namespace {
@@ -47,6 +48,7 @@ const Pref kPrefs[] = {
     {"newMd", "newMd", 0, [] { return (uint8_t)newNotesMd; }, [](uint8_t v) { newNotesMd = v != 0; }},
     {"spell", "spell", 0, [] { return spellLang; }, [](uint8_t v) { spellLang = v; }},
     {"acorr", "acorr", 0, [] { return (uint8_t)autocorrectOn; }, [](uint8_t v) { autocorrectOn = v != 0; }},
+    {"cursor", "cursor", 0, [] { return editorCursorStyle; }, [](uint8_t v) { editorCursorStyle = v < 3 ? v : 0; }},
     {"updChk", "updChk", 1, [] { return (uint8_t)updnotice::enabled; }, [](uint8_t v) { updnotice::enabled = v != 0; }},
 };
 constexpr size_t kCount = sizeof(kPrefs) / sizeof(kPrefs[0]);
@@ -65,7 +67,7 @@ void rememberSaved() {
 }
 
 void writeSdCopy() {
-  static char buf[224];
+  static char buf[256];
   strcpy(buf, "{");
   for (const Pref& p : kPrefs) {
     char item[32];
@@ -92,7 +94,7 @@ void load() {
 
 bool restoreFromSd() {
   if (g_nvs.isKey("orient")) return false;
-  static char buf[224];   // the size writeSdCopy uses
+  static char buf[256];   // the size writeSdCopy uses
   if (!sdReadFile(kSdCopy, buf, sizeof(buf))) return false;
   for (const Pref& p : kPrefs) {
     const int v = jsonGetInt(buf, p.jsonKey);

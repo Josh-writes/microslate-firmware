@@ -12,8 +12,8 @@ reTerminal Sticky Firmware Playground, where Sticky owners can also flash it.
 |---|---|
 | Seeed reTerminal Sticky | **v3**, this branch |
 | Seeed reTerminal E1001 | **v3**, this branch |
-| Xteink X4 Pro | v3, this branch. *Experimental*: built on the FreeInk SDK's X4 Pro support, not yet tested on hardware by us. Feedback welcome. |
-| Xteink X4 Classic ("X4 v2") | v3, this branch. *Experimental*: built on the FreeInk SDK's X4 Classic support, not yet tested on hardware by us. Feedback welcome. |
+| Xteink X4 Pro | **v3**, this branch. Tested on our own X4 Pro. X4 Pros come with different screens: see [Screen refresh](#screen-refresh). |
+| Xteink X4 Classic ("X4 v2") | **v3**, this branch. Confirmed working on hardware by a user. |
 | Xteink X4 (original) | **v2.1** (see below). A simplified v3 for it is coming. |
 | Xteink X3 | Not supported yet. The simplified v3 for the X4 will also cover the X3. |
 
@@ -117,6 +117,8 @@ Shortcuts page lists these keys too.
 | Ctrl+K | Next keyboard layout |
 | Ctrl+J | Spelling suggestions |
 | Ctrl+B | Frontlight (X4 Pro) |
+| Ctrl+E | Refresh: Clean or Fast (on beta screens it steps through Clean, Fast 1, 2, 3) |
+| Ctrl+R | Clean the screen once |
 | Tab | Indent |
 | Esc | Transfer, Exit or Back to the note (Esc twice leaves at once) |
 
@@ -127,14 +129,40 @@ autosave and is cleared when another note opens.
 
 | Tab | Rows |
 |---|---|
-| Editor | Writing mode, Font size, New notes (.txt or .md), Spellcheck, Autocorrect, My words |
+| Editor | Writing mode, Font size, Cursor, New notes (.txt or .md), Spellcheck, Autocorrect, My words |
 | Wi-Fi | Saved networks, Add a network |
 | Bluetooth | Bluetooth (pair a keyboard), Paired keyboards, BLE power |
 | Keyboard | Keyboard layout, Edit keyboard layout |
-| Display | Orientation, Dark mode, Sleep screen, Frontlight (X4 Pro), Refresh (E1001: Clear or Fast) |
+| Display | Orientation, Dark mode, Sleep screen, Frontlight (X4 Pro), Refresh (Clean or Fast; Ctrl+E swaps them), Screen (the screen's controller) |
 
 **BLE power** sets the radio's transmit power. Leave it at the lowest step (best battery life) unless a keyboard drops
 out at a distance.
+
+**Cursor** offers Block, Thin bar and Cell block. Each refresh mode keeps its own choice: Thin bar on Clean and Cell
+block on Fast to start.
+
+### Screen refresh
+
+While you type, only the lines that changed are redrawn. **Refresh** (Settings > Display, the editor menu, or Ctrl+E)
+picks how: **Clean** leaves no ghosting, **Fast** is quicker and may leave a faint trace. Ctrl+R (or "Refresh screen"
+in the editor menu) cleans the screen once. Menus and the first frame after a pause always use Clean.
+
+Some devices come with more than one screen. MicroSlate detects which one it has; Settings > Display > Screen shows
+its controller.
+
+| Device | Screen | Refresh |
+|---|---|---|
+| reTerminal Sticky | SSD1677 (earlier) or SSD2677 (newer) | Tuned: Clean and Fast |
+| reTerminal E1001 | UC8179 (7.5") | Tuned: Clean and Fast |
+| Xteink X4 Pro | UC8279, controller 0x67 to 0x69 | Tuned: Clean and Fast |
+| Xteink X4 Pro | Other screens (SSD1677, UC8179, other UC8279) | Beta: Clean, Fast 1, 2, 3 |
+| Xteink X4 Classic | Any | Beta: Clean, Fast 1, 2, 3 |
+
+**Tuned** screens were tested on our own devices. On **beta** screens, Clean is the safe default and Fast 1, 2 and 3
+are shorter versions of it (1 the cleanest, 3 the fastest); they change only the timing, never the screen's voltages.
+If the screen looks wrong, press Ctrl+E until the header says "Refresh: Clean". Please tell us which Fast looks right
+on yours with a [Fast refresh report](https://github.com/Josh-writes/microslate-firmware/issues/new?template=fast-refresh-report.yml):
+when reports agree, that Fast becomes the tuned default for that screen.
 
 ### Cloud sync
 
@@ -193,7 +221,7 @@ pio run -e sticky_release        # firmware: .pio/build/sticky_release/firmware.
 | `sticky_release` / `sticky` | Seeed reTerminal Sticky (`sticky` keeps debug output on serial) |
 | `e1001_release` / `e1001` | Seeed reTerminal E1001 (`e1001` keeps debug output on serial) |
 | `xteink_x4pro` | Xteink X4 Pro (experimental) |
-| `xteink_x4c` | Xteink X4 Classic (experimental) |
+| `xteink_x4c` | Xteink X4 Classic |
 | `xteink_x4` | Xteink X4 (builds; v3 is not yet tested on it) |
 | `sticky_bledump` | Test devices only: prints raw Bluetooth reports, which include everything typed. Never for daily use. |
 

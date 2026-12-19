@@ -34,6 +34,7 @@ static int selectedNet = 0;
 static constexpr int MAX_PASSWORD_LEN = 63;
 static char passwordBuf[MAX_PASSWORD_LEN + 1] = "";
 static int  passwordLen = 0;
+static bool passwordShown = false;   // "Show password" ticked (Tab or the Show button); off on every new entry
 
 // --- NVS credential storage ---
 static Preferences wifiPrefs;
@@ -417,9 +418,11 @@ void syncHandleKey(uint8_t keyCode, uint8_t modifiers) {
           autoConnectAttempted = false;
           beginConnect(networks[selectedNet].ssid, savedPass);
         } else if (!networks[selectedNet].encrypted) {
-          // Open network — connect directly
+          // Open network — connect directly. A password typed for another network must not be saved for this one.
           usedSavedPassword = false;
           autoConnectAttempted = false;
+          passwordBuf[0] = '\0';
+          passwordLen = 0;
           beginConnect(networks[selectedNet].ssid, "");
         } else {
           // Need password
@@ -427,6 +430,7 @@ void syncHandleKey(uint8_t keyCode, uint8_t modifiers) {
           autoConnectAttempted = false;
           passwordBuf[0] = '\0';
           passwordLen = 0;
+          passwordShown = false;
           syncState = SyncState::PASSWORD_ENTRY;
           screenDirty = true;
         }
@@ -443,6 +447,9 @@ void syncHandleKey(uint8_t keyCode, uint8_t modifiers) {
       } else if (keyCode == HID_KEY_ESCAPE) {
         syncState = SyncState::NETWORK_LIST;
         screenDirty = true;
+      } else if (keyCode == HID_KEY_TAB || keyCode == HID_KEY_BAR0 + 2) {
+        passwordShown = !passwordShown;   // "Show password": the text instead of dots
+        screenDirty = true;
       } else if (keyCode == HID_KEY_BACKSPACE) {
         if (passwordLen > 0) {
           passwordLen--;
@@ -450,8 +457,8 @@ void syncHandleKey(uint8_t keyCode, uint8_t modifiers) {
           screenDirty = true;
         }
       } else {
-        // Printable character — Wi-Fi passwords always use US QWERTY input.
-        char c = hidToAscii(keyCode, modifiers);
+        // Printable character, as the loaded keyboard layout types it (a password is ASCII, but the key is a position).
+        char c = hidToAsciiLayout(keyCode, modifiers);
         if (c != 0 && c >= ' ' && c != '\n' && c != '\t' && passwordLen < MAX_PASSWORD_LEN) {
           passwordBuf[passwordLen++] = c;
           passwordBuf[passwordLen] = '\0';
@@ -789,6 +796,8 @@ bool isNetworkSaved(int i) {
 int getSelectedNetwork() {
   return selectedNet;
 }
+
+const char* getPasswordShown() { return passwordShown ? passwordBuf : nullptr; }
 
 int getPasswordLen() {
   return passwordLen;

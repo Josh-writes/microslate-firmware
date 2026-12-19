@@ -4,6 +4,7 @@
 #include "config.h"
 #include "frontlight.h"
 #include "screen_refresh.h"
+#include <HalDisplay.h>
 #include "input_handler.h"   // editorMenu (the Shortcuts page)
 #include "keyboard_layout.h"
 #include "sleep/sleep_screen.h"
@@ -23,6 +24,8 @@ extern WritingMode writingMode;
 extern FontSize fontSize;
 extern bool newNotesMd;
 extern bool showWordCount;
+extern uint8_t editorCursorStyle;
+extern bool screenDirty;
 extern bool cleanMode;
 extern int uiBarFocus;
 extern int sleepPicSel;
@@ -67,6 +70,15 @@ void fontSizeValue(char* out, size_t n) {
 }
 void fontSizeStep(int dir) { fontSize = static_cast<FontSize>(wrap(static_cast<int>(fontSize), dir, 3)); }
 
+void cursorValue(char* out, size_t n) {
+  static const char* kNames[3] = {"Block", "Thin bar", "Cell block"};
+  snprintf(out, n, "%s", kNames[editorCursorStyle % 3]);
+}
+void cursorStep(int dir) {
+  editorCursorStyle = static_cast<uint8_t>(wrap(editorCursorStyle, dir, 3));
+  refresh::cursorChanged();   // kept for the refresh mode in use
+}
+
 void newNotesValue(char* out, size_t n) { snprintf(out, n, "%s", newNotesMd ? ".md" : ".txt"); }
 void newNotesStep(int) { newNotesMd = !newNotesMd; }
 
@@ -91,6 +103,14 @@ void frontlightStep(int dir) { light::cycle(dir); }
 
 void refreshValue(char* out, size_t n) { snprintf(out, n, "%s", refresh::label()); }
 void refreshStep(int dir) { refresh::cycle(dir); }
+
+// The screen controller (and its factory variant), so a refresh report names the glass. Shown only, no choice.
+void screenValue(char* out, size_t n) {
+  const char* name = display.controllerName();
+  const uint8_t variant = display.controllerVariant();
+  if (variant) snprintf(out, n, "%s 0x%02X", name ? name : "?", variant);
+  else snprintf(out, n, "%s", name ? name : "?");
+}
 
 void wordCountValue(char* out, size_t n) { snprintf(out, n, "%s", showWordCount ? "Shown" : "Hidden"); }
 void wordCountStep(int) { showWordCount = !showWordCount; }
@@ -158,6 +178,13 @@ void myWordsOpen() {
 
 void shortcutsOpen() { editorMenu = 2; }
 
+// "Refresh screen": closes the menu; one full clean refresh runs once the note has redrawn and the panel is idle.
+void refreshScreenOpen() {
+  editorMenu = 0;
+  screenDirty = true;
+  refresh::requestClean();
+}
+
 // Check for updates found a newer release: the row says so (the value column is short, so no full sentence).
 void updateValue(char* out, size_t n) {
   if (updnotice::firmware()[0]) snprintf(out, n, "Update: v%s", updnotice::firmware());
@@ -176,7 +203,7 @@ void checkUpdatesStep(int) { updnotice::enabled = !updnotice::enabled; }
 bool always() { return true; }
 bool hasSpellcheck() { return spellsvc::available(); }   // builds with the word list (S3 boards)
 bool hasFrontlight() { return light::present(); }        // X4 Pro
-bool hasRefreshChoice() { return refresh::present(); }   // E1001
+bool hasRefreshChoice() { return refresh::present(); }   // panels with FreeInk quick refresh
 
 struct Setting {
   const char* label;
@@ -191,10 +218,14 @@ constexpr Setting kFontSize = {"Font size", always, fontSizeValue, fontSizeStep,
 constexpr Setting kSpellcheck = {"Spellcheck", hasSpellcheck, spellcheckValue, spellcheckStep, nullptr};
 constexpr Setting kAutocorrect = {"Autocorrect", hasSpellcheck, autocorrectValue, autocorrectStep, nullptr};
 constexpr Setting kLayout = {"Keyboard layout", always, layoutValue, layoutStep, nullptr};
+constexpr Setting kCursor = {"Cursor", always, cursorValue, cursorStep, nullptr};
+constexpr Setting kRefresh = {"Refresh", hasRefreshChoice, refreshValue, refreshStep, nullptr};
+constexpr Setting kFrontlight = {"Frontlight", hasFrontlight, frontlightValue, frontlightStep, nullptr};
 
 constexpr Setting kEditor[] = {
     kWritingMode,
     kFontSize,
+    kCursor,
     {"New notes", always, newNotesValue, newNotesStep, nullptr},
     kSpellcheck,
     kAutocorrect,
@@ -213,19 +244,24 @@ constexpr Setting kDisplay[] = {
     {"Orientation", always, orientationValue, orientationStep, nullptr},
     {"Dark mode", always, darkModeValue, darkModeStep, nullptr},
     {"Sleep screen", always, sleepScreenValue, nullptr, sleepScreenOpen},
-    {"Frontlight", hasFrontlight, frontlightValue, frontlightStep, nullptr},
-    {"Refresh", hasRefreshChoice, refreshValue, refreshStep, nullptr},
+    kFrontlight,
+    kRefresh,
+    {"Screen", always, screenValue, nullptr, nullptr},
 };
 
-// The editor menu (Ctrl+M): the writing settings, and the Shortcuts page.
+// The editor menu (Ctrl+M): the writing settings, the frontlight (X4 Pro), and the Shortcuts page.
 constexpr Setting kEditorMenu[] = {
     kWritingMode,
     kFontSize,
     {"Word count", always, wordCountValue, wordCountStep, nullptr},
     {"Focus mode", always, focusValue, focusStep, nullptr},
+    kCursor,
+    kRefresh,
+    kFrontlight,
     kLayout,
     kSpellcheck,
     kAutocorrect,
+    {"Refresh screen", always, nullptr, nullptr, refreshScreenOpen},
     {"Shortcuts", always, nullptr, nullptr, shortcutsOpen},
 };
 
@@ -304,7 +340,8 @@ SettingKind settingKind(int tab, int row) {
   }
   const Setting* s = rowSetting(tab, row);
   if (!s) return SettingKind::None;
-  return s->open ? SettingKind::Opens : SettingKind::Value;
+  if (s->open) return SettingKind::Opens;
+  return s->step ? SettingKind::Value : SettingKind::Info;
 }
 
 const char* settingLabel(int tab, int row) {
@@ -325,6 +362,7 @@ void settingValue(int tab, int row, char* out, size_t size) {
       else if (wifiSavedPreferred(row) && wifiSavedCount() > 1) snprintf(out, size, "Tried first");
       break;
     case SettingKind::Value:
+    case SettingKind::Info:
     case SettingKind::Opens: {
       const Setting* s = rowSetting(tab, row);
       if (s->value) s->value(out, size);
@@ -357,7 +395,7 @@ int editorMenuRows() { return shownCount(kEditorMenu, kEditorMenuCount); }
 
 bool editorMenuOpensPage(int row) {
   const Setting* s = shownRow(kEditorMenu, kEditorMenuCount, row);
-  return s && s->open;
+  return s && s->open && s->open != refreshScreenOpen;   // "Refresh screen" acts at once, no page
 }
 
 const char* editorMenuLabel(int row) {

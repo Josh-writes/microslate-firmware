@@ -30,6 +30,7 @@ bool isNetworkEncrypted(int i);
 bool isNetworkSaved(int i);
 int  getSelectedNetwork();
 int  getPasswordLen();
+const char* getPasswordShown();   // the typed password while "Show password" is ticked, else nullptr (dots)
 const char* getSyncStatusText();
 
 // For input handler

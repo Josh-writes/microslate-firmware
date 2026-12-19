@@ -6,6 +6,9 @@ void inputSetup();
 void enqueueKeyEvent(uint8_t keyCode, uint8_t modifiers, bool pressed);
 int processAllInput();
 char hidToAscii(uint8_t hid, uint8_t modifiers);
+// The key as the loaded keyboard layout types it, when that is one ASCII character (0 otherwise). For Wi-Fi
+// passwords and sign-in codes, which are ASCII but must follow the layout: a German "-" key is the US "/" position.
+char hidToAsciiLayout(uint8_t hid, uint8_t modifiers);
 
 // The SD card is gone and the open note has unsaved text: the editor shows a full-screen warning instead of leaving.
 // 1 = after Esc, Exit, Transfer or a short power press; 2 = after a power-button hold (a second hold turns the device
@@ -29,3 +32,7 @@ const char* spellMenuWord();           // the misspelled word, as typed
 const char* spellMenuLabel(int row);   // a suggestion, or "Add to dictionary" (the last row)
 bool spellMenuOpenAt(int pos);         // opens the list when the word at buffer offset pos is marked
 void spellMenuTap(int row);            // touch: a tap on a row picks it
+
+// The note with nothing over it (no editor menu, spelling list, exit prompt, find bar or SD warning): the frames that
+// type with the Fast waveform (screen_refresh.cpp).
+bool editorWritingSurface();

@@ -8,6 +8,8 @@
 #include "sync/cloud_service.h"
 #include "qr/qrcodegen.h"
 #include "editor_prof.h"
+#include "screen_refresh.h"
+#include "key_latency.h"
 #include "keyboard_layout.h"
 #include "transfer/transfer_rules.h"
 #include "transfer/transfer_service.h"
@@ -40,6 +42,7 @@ extern bool deleteSelectMode;
 extern WritingMode writingMode;
 extern FontSize fontSize;
 extern bool showWordCount;
+extern uint8_t editorCursorStyle;
 extern int layoutEdKey;
 extern bool editorExitPrompt;
 extern int editorExitSel;
@@ -524,6 +527,7 @@ uint8_t uiBarMask() {
       switch (settingKind(settingsTab, settingsSelection - 1)) {
         case SettingKind::SavedWifi: return settingsForgetPending ? 0x9 : 0xB;   // Back / Prefer / Forget (Cancel / Forget)
         case SettingKind::Value: return 0xD;                   // Back / Prev / Next (Enter also steps forward)
+        case SettingKind::Info: return 0x1;                    // Back
         default: return 0x3;                                   // Back / Open
       }
     }
@@ -911,7 +915,27 @@ static void drawEditorCursor(GfxRenderer& renderer, int cursorY, int lineHeight,
   if (cursorW < 2) cursorW = 8;
 
   if (cursorX >= 0 && cursorX + cursorW <= sw && cursorY >= 0 && cursorY + lineHeight <= renderer.getScreenHeight()) {
-    renderer.fillRect(cursorX, cursorY, cursorW, lineHeight, tc);
+    if (editorCursorStyle == 1) {   // thin bar, 3 px, between the characters
+      renderer.fillRect(cursorX > 0 ? cursorX - 1 : 0, cursorY, 3, lineHeight, tc);
+    } else if (editorCursorStyle == 2) {
+      // Cell block (as terminals): the whole letter cell, the letter under it in reverse. At the end of a line it is
+      // as wide as a W, so the next letter lands where the block was and each typed cell grays evenly on the panel.
+      const int fid = editorFontId(fontSize);
+      const int lineEnd = curLine + 1 < editorGetLineCount() ? editorGetLinePosition(curLine + 1)
+                                                             : (int)editorGetLength();
+      int len = 0;
+      if (curPos < lineEnd && buf[curPos] != '\n' && buf[curPos] != '\t') {
+        len = 1;
+        while (curPos + len < lineEnd && (static_cast<unsigned char>(buf[curPos + len]) & 0xC0) == 0x80) len++;
+      }
+      int w = len ? editorTextAdvance(renderer, fid, buf + curPos, len) : renderer.getTextAdvanceX(fid, "W");
+      if (w < 2) w = cursorW;
+      if (cursorX + w > sw) w = sw - cursorX;
+      renderer.fillRect(cursorX, cursorY, w, lineHeight, tc);
+      if (len) drawEditorText(renderer, fid, cursorX, cursorY, buf + curPos, len, w, !tc);
+    } else {
+      renderer.fillRect(cursorX, cursorY, cursorW, lineHeight, tc);
+    }
   }
 }
 
@@ -930,17 +954,32 @@ static int drawEditorHeader(GfxRenderer& renderer, HalGPIO& gpio, int sw, bool t
                             const char* centerText = nullptr) {
   if (cleanMode && !sdLost()) {   // with the card gone the header comes back, so "No SD card" is seen
     // No header in clean mode: a refused key still says why, in a small box in the top corner.
-    if (editorNoteFullShowing()) {
-      const int w = renderer.getTextAdvanceX(FONT_SMALL, "Note full") + 12;
+    const char* corner = editorNoteFullShowing() ? "Note full" : refresh::headerNote();   // Ctrl+E says which too
+    if (corner) {
+      const int w = renderer.getTextAdvanceX(FONT_SMALL, corner) + 12;
       const int h = renderer.getLineHeight(FONT_SMALL) + 6;
       clippedFillRect(renderer, sw - w - 4, 2, w, h, tc);
-      drawClippedText(renderer, FONT_SMALL, sw - w + 2, 5, "Note full", w, !tc, EpdFontFamily::BOLD);
+      drawClippedText(renderer, FONT_SMALL, sw - w + 2, 5, corner, w, !tc, EpdFontFamily::BOLD);
     }
     return 8;
   }
 
   const char* title = editorGetCurrentTitle();
   char headerBuf[64];
+  if (const char* note = refresh::headerNote()) {   // Ctrl+E: which refresh is on, shown instead of the title
+    const int nw = renderer.getTextWidth(FONT_UI, note, EpdFontFamily::BOLD) + 16;
+    clippedFillRect(renderer, 46, 2, nw, renderer.getLineHeight(FONT_UI) + 4, tc);
+    drawClippedText(renderer, FONT_UI, 54, 4, note, nw, !tc, EpdFontFamily::BOLD);
+    title = "";
+  }
+#if defined(MS_KEY_LATENCY)
+  if (const char* note = keylat::noteText()) {   // a tuning key's setting (key_latency.h), shown instead of the title
+    const int nw = renderer.getTextWidth(FONT_UI, note, EpdFontFamily::BOLD) + 16;
+    clippedFillRect(renderer, 46, 2, nw, renderer.getLineHeight(FONT_UI) + 4, tc);
+    drawClippedText(renderer, FONT_UI, 54, 4, note, nw, !tc, EpdFontFamily::BOLD);
+    title = "";
+  }
+#endif
   if (editorHasUnsavedChanges()) {
     snprintf(headerBuf, sizeof(headerBuf), "%s *", title);
   } else {
@@ -1058,8 +1097,12 @@ static void drawOverlayList(GfxRenderer& r, bool tc, int maxW, const char* title
   // Fits the screen: rows get shorter on a short screen (the Sticky is 480 px high in landscape).
   const int frame = 16 + lhB + 12 + (note ? lh + 8 : 0) + 10 + lh + 12;
   const int rowH = std::max(lh + 6, std::min(lh + 22, (sh - 8 - frame) / rows));
+  // More rows than fit even at the shortest pitch (the E1001's editor menu): the list scrolls with the selection.
+  const int fit = std::max(1, (sh - 8 - frame) / rowH);
+  const int shown = std::min(rows, fit);
+  const int first = rows > fit ? std::max(0, std::min(sel - fit / 2, rows - fit)) : 0;
   const int w = std::min(sw - 24, maxW);
-  const int h = std::min(sh - 8, frame + rows * rowH);
+  const int h = std::min(sh - 8, frame + shown * rowH);
   const int x = (sw - w) / 2;
   const int y = std::max(4, (sh - h) / 2);
   clippedFillRect(r, x, y, w, h, !tc);
@@ -1071,8 +1114,8 @@ static void drawOverlayList(GfxRenderer& r, bool tc, int maxW, const char* title
     top += lh + 8;
   }
   touchTargetsBegin(sel, rowH);
-  for (int i = 0; i < rows; i++) {
-    const int ry = top + i * rowH;
+  for (int i = first; i < first + shown; i++) {
+    const int ry = top + (i - first) * rowH;
     const bool selected = i == sel;
     if (selected) clippedFillRect(r, x + 8, ry, w - 16, rowH - 4, tc);
     drawRow(i, x, w, ry + (rowH - 4 - lh) / 2, selected ? !tc : tc, selected);
@@ -1091,18 +1134,29 @@ static void drawEditorMenu(GfxRenderer& r, bool tc) {
   const int lhB = r.getLineHeight(LIST_FONT_B);
 
   if (editorMenu == 2) {   // Shortcuts
-    static const char* kKeys[][2] = {
-        {"Ctrl+M", "This menu"},            {"Ctrl+S", "Save"},
-        {"Ctrl+Z", "Undo"},                 {"Ctrl+Y", "Redo (or Ctrl+Shift+Z)"},
-        {"Ctrl+A", "Select all"},           {"Ctrl+C, X, V", "Copy, cut, paste"},
-        {"Ctrl+F", "Find"},                 {"Ctrl+N", "Rename the note"},
-        {"Ctrl+T", "Typewriter mode"},      {"Ctrl+P", "Pagination mode"},
-        {"Ctrl+H", "Focus mode"},           {"Ctrl+W", "Word count"},
-        {"Ctrl+K", "Next keyboard layout"}, {"Shift+arrows", "Select text"},
-        {"Tab", "Indent"},                  {"Esc", "Transfer or exit"},
-        {"Ctrl+J", "Spelling suggestions"},   // last: only builds with spellcheck show it
+    struct Shortcut {
+      const char* key;
+      const char* action;
+      bool (*shown)();   // nullptr: every device
     };
-    const int kN = sizeof(kKeys) / sizeof(kKeys[0]) - (spellsvc::available() ? 0 : 1);
+    static const Shortcut kAll[] = {
+        {"Ctrl+M", "This menu", nullptr},            {"Ctrl+S", "Save", nullptr},
+        {"Ctrl+Z", "Undo", nullptr},                 {"Ctrl+Y", "Redo (or Ctrl+Shift+Z)", nullptr},
+        {"Ctrl+A", "Select all", nullptr},           {"Ctrl+C, X, V", "Copy, cut, paste", nullptr},
+        {"Ctrl+F", "Find", nullptr},                 {"Ctrl+N", "Rename the note", nullptr},
+        {"Ctrl+T", "Typewriter mode", nullptr},      {"Ctrl+P", "Pagination mode", nullptr},
+        {"Ctrl+H", "Focus mode", nullptr},           {"Ctrl+W", "Word count", nullptr},
+        {"Ctrl+K", "Next keyboard layout", nullptr}, {"Shift+arrows", "Select text", nullptr},
+        {"Tab", "Indent", nullptr},                  {"Esc", "Transfer or exit", nullptr},
+        {"Ctrl+J", "Spelling suggestions", spellsvc::available},   // builds with spellcheck
+        {"Ctrl+B", "Frontlight", light::present},                  // devices with one (X4 Pro)
+        {"Ctrl+R", "Refresh the screen", nullptr},                 // one full clean refresh
+        {"Ctrl+E", "Clean or Fast refresh", refresh::present},     // devices with the choice (E1001, X4 Pro)
+    };
+    const Shortcut* kKeys[sizeof(kAll) / sizeof(kAll[0])];
+    int kN = 0;
+    for (const Shortcut& s : kAll)
+      if (!s.shown || s.shown()) kKeys[kN++] = &s;
     const bool twoCols = sw >= 700;
     const int rows = twoCols ? (kN + 1) / 2 : kN;
     // Fits the screen: the line pitch shrinks on a short screen (a box past the edge costs a log line per pixel).
@@ -1122,8 +1176,8 @@ static void drawEditorMenu(GfxRenderer& r, bool tc) {
       const int row = twoCols ? i / 2 : i;
       const int cx = x + 16 + col * colW;
       const int cy = y + 16 + lhB + 14 + row * pitch;
-      drawClippedText(r, FONT_UI, cx, cy, kKeys[i][0], keyW - 8, tc, EpdFontFamily::BOLD);
-      drawClippedText(r, FONT_UI, cx + keyW, cy, kKeys[i][1], colW - keyW - 8, tc);
+      drawClippedText(r, FONT_UI, cx, cy, kKeys[i]->key, keyW - 8, tc, EpdFontFamily::BOLD);
+      drawClippedText(r, FONT_UI, cx + keyW, cy, kKeys[i]->action, colW - keyW - 8, tc);
     }
     drawClippedText(r, FONT_SMALL, x + 16, y + h - lh - 10,
                     CLASSIC ? "Back returns to the menu" : "Esc or a tap returns to the menu", w - 32, tc);
@@ -1288,14 +1342,166 @@ static void drawSdWarning(GfxRenderer& r, HalGPIO& gpio) {
                   sw - 40, tc);
 }
 
+// Changed-lines drawing: in the normal mode with no menu, prompt or find bar open and clean mode off, only the editor
+// lines that changed since the last editor frame are cleared and drawn again, over the frame still in the
+// framebuffer (single-buffer mode keeps it). Any other screen drawn since (updateScreen calls
+// editorFrameMemoInvalidate) or a sampled checksum that no longer matches draws the full frame. While keys arrive on a
+// panel that refreshes only the changed rows (refresh::quick) the old header stays, so the refresh window stays on
+// the typed line; the main loop redraws it once typing pauses (refresh::loop).
+namespace {
+struct EditorFrameMemo {
+  bool valid = false;
+  int lineHeight = 0, visible = 0, fontId = -1, sw = 0, sh = 0;
+  bool tc = true;
+  uint32_t sum = 0;
+  uint32_t slot[96] = {};
+};
+EditorFrameMemo g_frameMemo;
+constexpr int kEditorTop = 38;   // drawEditorHeader's text top outside clean mode
+
+// Every 64th word: reading the whole 48 KB frame back took ~15 ms on the X4 Pro, this ~0.3 ms.
+uint32_t frameChecksum(GfxRenderer& r) {
+  const uint32_t* p = reinterpret_cast<const uint32_t*>(r.getFrameBuffer());
+  const size_t n = GfxRenderer::getBufferSize() / 4;
+  uint32_t s = 0;
+  for (size_t i = 0; i < n; i += 64) s = s * 31u + p[i];
+  return s;
+}
+
+// Everything that decides how a line slot looks: its bytes, the cursor in or at the end of it (the cursor block and
+// the spellcheck skip of the word being typed), the selection over it, spellcheck on.
+uint32_t editorLineKey(int lineIdx, int totalLines, int curLine) {
+  if (lineIdx >= totalLines) return lineIdx == curLine ? 0x85EBCA6Bu : 0x9E3779B9u;
+  const char* buf = editorGetBuffer();
+  const int s = editorGetLinePosition(lineIdx);
+  const int e = lineIdx + 1 < totalLines ? editorGetLinePosition(lineIdx + 1) : (int)editorGetLength();
+  uint32_t h = 2166136261u;
+  auto mix = [&h](uint32_t v) { h = (h ^ v) * 16777619u; };
+  for (int i = s; i < e; i++) mix(static_cast<uint8_t>(buf[i]));
+  mix(static_cast<uint32_t>(e - s));
+  const int cur = editorGetCursorPosition();
+  mix(cur >= s && cur <= e ? static_cast<uint32_t>(cur - s + 1) : 0);
+  mix(lineIdx == curLine ? 1u + editorCursorStyle : 0u);   // a new cursor style redraws the cursor's line
+  int lo, hi;
+  if (editorGetSelectionRange(&lo, &hi) && hi > s && lo < e) {
+    mix(static_cast<uint32_t>(lo - s) + 0x10000u);
+    mix(static_cast<uint32_t>(hi - s) + 0x20000u);
+  }
+  mix(spellsvc::on());
+  return h;
+}
+}  // namespace
+
+// A full-width band of the screen to the background colour, straight in the framebuffer in the landscape
+// orientations: a memset per panel row (fillRect sets pixel by pixel: ~13 ms for one 45 px line). Portrait falls
+// back to fillRect.
+static void clearBand(GfxRenderer& r, int y, int h, bool black) {
+  const int sw = r.getScreenWidth(), sh = r.getScreenHeight();
+  if (y < 0) { h += y; y = 0; }
+  if (y + h > sh) h = sh - y;
+  if (h <= 0) return;
+  const GfxRenderer::Orientation o = r.getOrientation();
+  uint8_t* fb = r.getFrameBuffer();
+  if ((o != GfxRenderer::LandscapeCounterClockwise && o != GfxRenderer::LandscapeClockwise) || fb == nullptr) {
+    clippedFillRect(r, 0, y, sw, h, black);
+    return;
+  }
+  // rotateCoordinates: CCW is the panel's own frame, CW turns it 180 degrees; both then add the inset.
+  const int row0 = GfxRenderer::panelInsetY() + (o == GfxRenderer::LandscapeCounterClockwise ? y : sh - y - h);
+  const int x0 = GfxRenderer::panelInsetX(), x1 = x0 + sw;   // panel columns [x0, x1)
+  const uint8_t fill = black ? 0x00 : 0xFF;                   // a clear bit is black (drawPixel)
+  for (int row = row0; row < row0 + h; row++) {
+    uint8_t* line = fb + static_cast<uint32_t>(row) * HalDisplay::DISPLAY_WIDTH_BYTES;
+    int x = x0;
+    for (; x < x1 && (x & 7); x++) {
+      if (black) line[x >> 3] &= static_cast<uint8_t>(~(0x80 >> (x & 7)));
+      else line[x >> 3] |= static_cast<uint8_t>(0x80 >> (x & 7));
+    }
+    const int bytes = (x1 - x) / 8;
+    memset(line + (x >> 3), fill, bytes);
+    x += bytes * 8;
+    for (; x < x1; x++) {
+      if (black) line[x >> 3] &= static_cast<uint8_t>(~(0x80 >> (x & 7)));
+      else line[x >> 3] |= static_cast<uint8_t>(0x80 >> (x & 7));
+    }
+  }
+}
+
+void editorFrameMemoInvalidate() { g_frameMemo.valid = false; }
+
+// The normal-mode editor frame; false (nothing drawn) when the usual full draw must make it.
+static bool drawEditorChangedLines(GfxRenderer& renderer, HalGPIO& gpio) {
+  EditorFrameMemo& m = g_frameMemo;
+  const bool overlay = editorFindMode || touchEditorMenuIsOpen() || editorExitPrompt || editorMenu || spellMenu;
+  const int sw = renderer.getScreenWidth(), sh = renderer.getScreenHeight();
+  const int fid = editorFontId(fontSize);
+  int lineHeight = renderer.getLineHeight(fid);
+  if (lineHeight <= 0) lineHeight = 20;
+  const int visibleLines = (sh - 5 - kEditorTop) / lineHeight;
+  if (overlay || cleanMode || writingMode != WritingMode::NORMAL || visibleLines > 96) {
+    m.valid = false;
+    return false;
+  }
+  const bool tc = !darkMode;
+  const bool inc = m.valid && m.fontId == fid && m.lineHeight == lineHeight && m.sw == sw && m.sh == sh &&
+                   m.tc == tc && m.visible == visibleLines && frameChecksum(renderer) == m.sum;
+  m.valid = false;
+
+  const bool holdHeader = refresh::holdHeaderForTyping();
+  MS_LAT(st().inc = inc);
+  if (!inc) {
+    renderer.clearScreen();
+    if (darkMode) clippedFillRect(renderer, 0, 0, sw, sh, true);
+    drawEditorHeader(renderer, gpio, sw, tc);
+  } else if (holdHeader) {
+    if (!CLASSIC) touchTargetsAddButton(HID_KEY_EDITOR_MENU, 0, 0, 44, 32);   // its menu button, as drawEditorHeader
+  } else {
+    clearBand(renderer, 0, kEditorTop, !tc);
+    drawEditorHeader(renderer, gpio, sw, tc);
+  }
+
+  editorSetVisibleLines(visibleLines);
+  const int totalLines = editorGetLineCount();
+  const int curLine = editorGetCursorLine();
+  const int vpStart = editorGetViewportStart();
+  touchEditorViewBegin(fid, 10, lineHeight);
+  for (int i = 0; i < visibleLines; i++) {
+    const int idx = vpStart + i;
+    const int yPos = kEditorTop + i * lineHeight;
+    if (idx < totalLines) touchEditorViewAddLine(idx, yPos);
+    const uint32_t key = editorLineKey(idx, totalLines, curLine);
+    if (inc && key == m.slot[i]) continue;
+    m.slot[i] = key;
+    MS_LAT(st().linesDrawn++);
+    if (inc) clearBand(renderer, yPos, lineHeight, !tc);
+    if (idx < totalLines) drawEditorLine(renderer, idx, 10, yPos, lineHeight, sw - 20, tc);
+    if (idx == curLine) drawEditorCursor(renderer, yPos, lineHeight, sw, tc);
+  }
+
+  m.sum = frameChecksum(renderer);
+  m.fontId = fid;
+  m.lineHeight = lineHeight;
+  m.sw = sw;
+  m.sh = sh;
+  m.tc = tc;
+  m.visible = visibleLines;
+  m.valid = true;
+  refresh::frameSent();
+  MS_LAT(onDrawn());
+  renderer.beginRefresh(HalDisplay::FAST_REFRESH);
+  return true;
+}
+
 void drawTextEditor(GfxRenderer& renderer, HalGPIO& gpio) {
   MS_PROF("draw");
   if (editorSdWarn) {
+    g_frameMemo.valid = false;
     renderer.clearScreen();
     drawSdWarning(renderer, gpio);
     renderer.beginRefresh(HalDisplay::FAST_REFRESH);
     return;
   }
+  if (drawEditorChangedLines(renderer, gpio)) return;
   {
     MS_PROF("d-clear");
     renderer.clearScreen();
@@ -1337,6 +1543,7 @@ void drawTextEditor(GfxRenderer& renderer, HalGPIO& gpio) {
     drawExitPrompt(renderer, tc);
     drawEditorMenu(renderer, tc);
     drawSpellMenu(renderer, tc);
+    MS_LAT(onDrawn());
     renderer.beginRefresh(HalDisplay::FAST_REFRESH);
     return;
   }
@@ -1386,6 +1593,7 @@ void drawTextEditor(GfxRenderer& renderer, HalGPIO& gpio) {
     drawExitPrompt(renderer, tc);
     drawEditorMenu(renderer, tc);
     drawSpellMenu(renderer, tc);
+    MS_LAT(onDrawn());
     renderer.beginRefresh(HalDisplay::FAST_REFRESH);
     return;
   }
@@ -1433,6 +1641,7 @@ void drawTextEditor(GfxRenderer& renderer, HalGPIO& gpio) {
     drawEditorMenu(renderer, tc);
     drawSpellMenu(renderer, tc);
   }
+  MS_LAT(onDrawn());
   renderer.beginRefresh(HalDisplay::FAST_REFRESH);
 }
 
@@ -1681,7 +1890,7 @@ void drawSettingsMenu(GfxRenderer& renderer, HalGPIO& gpio) {
   } else if (selKind == SettingKind::Value) {
     bar[2] = kBarLeft;
     bar[3] = kBarRight;
-  } else {
+  } else if (selKind != SettingKind::Info) {   // Info rows only show a value
     bar[1] = {"Open", true};
   }
   drawButtonBar(renderer, bar, tc, barFocus);
@@ -2261,21 +2470,34 @@ void drawSyncScreen(GfxRenderer& renderer, HalGPIO& gpio) {
       const int boxH = lhB + 24;
       renderer.drawRect(12, boxY, sw - 24, boxH, 2, tc);
 
-      // Dots, not the password itself (privacy).
+      // Dots, not the password itself (privacy), unless "Show password" is ticked.
       const int pLen = getPasswordLen();
+      const char* shownPw = getPasswordShown();
       char dots[64];
-      for (int i = 0; i < pLen && i < 63; i++) dots[i] = '*';
-      dots[pLen < 63 ? pLen : 63] = '\0';
+      if (shownPw) {
+        snprintf(dots, sizeof(dots), "%s", shownPw);
+      } else {
+        for (int i = 0; i < pLen && i < 63; i++) dots[i] = '*';
+        dots[pLen < 63 ? pLen : 63] = '\0';
+      }
       drawClippedText(renderer, LIST_FONT_B, 22, boxY + 12, dots, sw - 50, tc);
       int cursorW = renderer.getSpaceWidth(LIST_FONT_B);
       if (cursorW < 2) cursorW = 8;
       const int cursorX = 22 + renderer.getTextAdvanceX(LIST_FONT_B, dots);
       if (cursorX + cursorW < sw - 14) renderer.fillRect(cursorX, boxY + 12, cursorW, lhB, tc);
 
-      drawClippedText(renderer, FONT_UI, 14, boxY + boxH + 14, "Type the password on a Bluetooth keyboard.",
+      // "Show password" check box: Tab or the Show button ticks it.
+      const int cbY = boxY + boxH + 14;
+      const int lhU = renderer.getLineHeight(FONT_UI);
+      const int cbS = lhU - 4 > 12 ? lhU - 4 : 12;
+      renderer.drawRect(14, cbY + 2, cbS, cbS, 2, tc);
+      if (shownPw) renderer.fillRect(18, cbY + 6, cbS - 8, cbS - 8, tc);
+      drawClippedText(renderer, FONT_UI, 14 + cbS + 10, cbY, "Show password (Tab)", sw - 38 - cbS, tc);
+      drawClippedText(renderer, FONT_UI, 14, cbY + lhU + 14, "Type the password on a Bluetooth keyboard.",
                       sw - 28, tc);
       bar[0].label = "Cancel";
       bar[1] = {"Connect", true};
+      bar[2] = {shownPw ? "Hide" : "Show", true};
       break;
     }
 

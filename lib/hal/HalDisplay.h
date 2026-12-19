@@ -85,6 +85,27 @@ class HalDisplay {
 
   // Power management
   void deepSleep();
+  // Quick (typing-speed) B/W refresh (FreeInk QuickRefresh.h): true when the driver and panel have a tested short
+  // waveform. The mode is ignored where it is not supported. Panel rails held by it are released by powerOffIdle().
+  bool supportsQuickRefresh() const { return einkDisplay.supportsQuickRefresh(); }
+  void setQuickRefresh(freeink::QuickRefresh mode) { einkDisplay.setQuickRefresh(mode); }
+  // False on glass whose Fast waveform was not tuned by a device test: the app offers beta Fast levels 1..3 there,
+  // each quickBetaFrames(level) frames (0 = no such level).
+  bool quickRefreshTuned() const { return einkDisplay.quickRefreshTuned(); }
+  uint8_t quickBetaFrames(uint8_t level) const { return einkDisplay.quickBetaFrames(level); }
+  // The controller variant from the factory data (0 = none): Settings shows it with controllerName().
+  uint8_t controllerVariant() const { return BoardConfig::ACTIVE.displayControllerVariant; }
+  // Test builds: the Fast waveform's frame count (0 = not tunable on this panel), changed until restart.
+  uint8_t quickFrames() const { return einkDisplay.quickFrames(); }
+  bool setQuickFrames(uint8_t frames) { return einkDisplay.setQuickFrames(frames); }
+  const char* quickShape() const { return einkDisplay.quickShape(); }   // nullptr = no choice on this panel
+  bool nextQuickShape() { return einkDisplay.nextQuickShape(); }
+  int16_t quickClearFrames() const { return einkDisplay.quickClearFrames(); }   // -1 = not tunable, 0 = panel's own
+  bool setQuickClearFrames(uint8_t frames) { return einkDisplay.setQuickClearFrames(frames); }
+  uint16_t quickRateHz() const { return einkDisplay.quickRateHz(); }        // 0 = not tunable on this panel
+  bool nextQuickRate() { return einkDisplay.nextQuickRate(); }
+  // Power down panel rails held between refreshes, after an idle pause (no-op on drivers that do not hold them).
+  void powerOffIdle() { einkDisplay.powerOffBetweenFrames(); }
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;

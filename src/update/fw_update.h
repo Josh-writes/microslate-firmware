@@ -34,6 +34,7 @@ struct View {
 
 const char* version();   // this build, "3.0.0"
 bool supported();        // this device has release files
+const char* device();    // the device part of the release file name ("x4pro", "sticky", ...), "" on X4/X3
 // Check for updates (src/update/update_notice), blocking, from a task with Wi-Fi up: 1 when a newer release has this
 // device's file (`out` = "3.0.6"), 0 when there is nothing newer, -1 when GitHub could not be asked.
 int latestRelease(char* out, size_t n);

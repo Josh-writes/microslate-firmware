@@ -47,7 +47,7 @@ uint32_t DeviceClock::random32() { return esp_random(); }
 // running; a restart asks again. A plausible-looking clock is not enough: the card clock's 2030 date once passed
 // that test, and the clock chip's time is not trusted for a sync either.
 uint32_t DeviceClock::epochNow() {
-  if (!wallclock::netTimeSeen()) return 0;
+  if (!wallclock::netTimeSeen() && !wallclock::known()) return 0;   // internet time, or the chip it set
   const time_t t = time(nullptr);
   return t > 1700000000 ? (uint32_t)t : 0;
 }
@@ -205,7 +205,11 @@ static void tlsFree(void* p) { heap_caps_free(p); }
 void DeviceTransport::psramBegin() {
 #if defined(CONFIG_SPIRAM_USE_MALLOC)
   mbedtls_platform_set_calloc_free(tlsCalloc, tlsFree);
-  heap_caps_malloc_extmem_enable(256);
+  // Every malloc of 16 B and up goes to PSRAM, not only 256 B and up: each note's name, id and revision are short
+  // strings, and with ~70 notes they took the internal RAM down to 9 KB, where Wi-Fi could no longer get its receive
+  // buffers and the downloads stalled ("Lost the connection", Sticky log 2026-12-19). Wi-Fi and task stacks ask for
+  // internal RAM by caps, so they stay there.
+  heap_caps_malloc_extmem_enable(16);
 #endif
 }
 

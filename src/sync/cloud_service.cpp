@@ -70,7 +70,7 @@ constexpr uint32_t kWifiLingerMs = 120000;        // keep Wi-Fi up after a sync 
 constexpr uint32_t kBrowseHoldMs = 8000;          // longest a note being opened waits for its sync
 constexpr uint32_t kListMsgMs = 4000;             // "OneDrive synced" stays in the notes list corner this long
 constexpr uint32_t kSleepFlushMs = 30000;         // longest the push behind the sleep screen may take
-constexpr uint32_t kTimeWaitMs = 10000;           // wait for the date (needed to verify TLS certificates)
+constexpr uint32_t kTimeWaitMs = 30000;           // wait for the date (TLS certificates); after a restart a device without a clock chip waits for a time server
 constexpr const char* kNs = "ms_cloud";
 
 enum class Phase : uint8_t { Idle, Connecting, TimeWait, Running, Linger };
@@ -490,7 +490,7 @@ void loop() {
       // The clock's time-server lookup goes first (wall_clock.h), also when the time is known already.
       wallclock::requestNetTime();
       if (wallclock::netTurn() && g_clock->epochNow() > 0) { startEngine(); break; }
-      if (now - g_phaseStart > kTimeWaitMs) failBeforeStart("Date not set", SyncEngine::Error::Network);
+      if (now - g_phaseStart > kTimeWaitMs) failBeforeStart("Could not get the time", SyncEngine::Error::Network);
       break;
 
     case Phase::Running:
@@ -839,7 +839,7 @@ bool screenKey(uint8_t key, uint8_t mods) {
       } else if (key == HID_KEY_BACKSPACE) {
         if (g_codeLen > 0) g_codeBuf[--g_codeLen] = '\0';
       } else {
-        const char c = hidToAscii(key, mods);
+        const char c = hidToAsciiLayout(key, mods);
         if (c > ' ' && c < 0x7F && g_codeLen < 64) {
           g_codeBuf[g_codeLen++] = c;
           g_codeBuf[g_codeLen] = '\0';
@@ -997,7 +997,9 @@ const ScreenModel& screenModel() {
   line("Connected%s%s", g_account[0] ? " as " : "", g_account);
   char when[24];
   fmtTime(g_lastEpoch, when, sizeof(when));
-  if (g_lastFailed) line("Last sync failed: %s", errorName());
+  // A connection failure says which (no Wi-Fi, no time, no answer, lost the connection), not only "No connection".
+  if (g_lastFailed) line("Last sync failed: %s", g_lastError == SyncEngine::Error::Network && g_lastMessage[0]
+                                                     ? g_lastMessage : errorName());
   else if (g_lastSummary[0]) line("Last sync %s", when);
   if (!g_lastFailed && g_lastSummary[0]) {
     // One screen line per summary line ("2 conflicts (kept both)" / "This device's copies end in _sticky").

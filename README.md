@@ -171,6 +171,10 @@ phone and approve MicroSlate; the device picks up the sign-in by itself (or type
 sync in the background: when you pause writing, every few minutes while you keep writing, and when you open the notes
 list. Sign-ins are stored on the device only, never on the SD card.
 
+**Signing in to Google Drive or OneDrive:** only use a QR code or sign-in code showing on your own MicroSlate. We will
+never send you one by email, message or any other way. If you approved a code from someone else, remove MicroSlate in
+your [Google](https://myaccount.google.com/permissions) or [Microsoft](https://account.live.com/consent/Manage) account.
+
 ### Transfer
 
 **Transfer** on the main menu (or on a note) starts a small page on the device. Scan the QR code with a phone, or open

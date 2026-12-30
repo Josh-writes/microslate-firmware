@@ -37,7 +37,7 @@ BLE, Bluetooth Low Energy, or "works with iPad". Tested on v3 with the Logitech 
   of scrolling), plus Focus mode, which hides everything but your text.
 - **Autosave**: after 10 seconds without typing, every minute while you keep typing, and on every way out of a note.
   A note is never left half-saved: after a power cut it is either the old or the new version.
-- **Cloud sync**: OneDrive, Dropbox or Google Drive. Sign in by scanning a QR code with your phone. Notes sync in the
+- **Cloud sync**: OneDrive, Dropbox or Google Drive. Sign in with your phone or computer. Notes sync in the
   background; when a note changed on both sides, both copies are kept.
 - **Transfer**: get notes onto a phone or computer with no account and no app. The device joins your Wi-Fi (or opens
   its own hotspot) and shows a QR code for a page where you download or copy notes.
@@ -166,12 +166,13 @@ when reports agree, that Fast becomes the tuned default for that screen.
 
 ### Cloud sync
 
-**Sync** on the main menu connects to Wi-Fi and opens the cloud screen. Choose a cloud, scan the QR code with your
-phone and approve MicroSlate; the device picks up the sign-in by itself (or type the code shown). After that, notes
+**Sync** on the main menu connects to Wi-Fi and opens the cloud screen. Choose a cloud and approve
+MicroSlate: for OneDrive and Google Drive, open the address shown on a phone or computer and enter the code on the
+screen; for Dropbox, scan the QR code with your phone. The device then picks up the sign-in by itself. After that, notes
 sync in the background: when you pause writing, every few minutes while you keep writing, and when you open the notes
 list. Sign-ins are stored on the device only, never on the SD card.
 
-**Signing in to Google Drive or OneDrive:** only use a QR code or sign-in code showing on your own MicroSlate. We will
+**Signing in to Google Drive or OneDrive:** only enter a sign-in code showing on your own MicroSlate. We will
 never send you one by email, message or any other way. If you approved a code from someone else, remove MicroSlate in
 your [Google](https://myaccount.google.com/permissions) or [Microsoft](https://account.live.com/consent/Manage) account.
 

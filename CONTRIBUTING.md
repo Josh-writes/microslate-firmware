@@ -75,6 +75,8 @@ esptool.py --chip esp32s3 --port <port> read_flash 0x10000 0x400000 backup.bin
 esptool.py --chip esp32s3 --port <port> write_flash 0x10000 .pio/build/sticky_release/firmware.bin
 ```
 
+On the original X4 and the X3 use `--chip esp32c3` and the `xteink_x4` build.
+
 Flashing a full image at `0x0` wipes the settings.
 
 ## Tests

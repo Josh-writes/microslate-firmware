@@ -1,0 +1,70 @@
+name: v3 lite pre-release
+
+# On a lite-<version> tag (lite-3.0.7-rc1): builds v3 for the original X4 and the X3 and attaches it to a GitHub
+# pre-release. Always a pre-release, never the website: devices read releases/latest, which leaves pre-releases out,
+# and the website keeps MicroSlate 2.1 for the original X4.
+
+on:
+  push:
+    tags:
+      - 'lite-*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Version matches the tag
+        run: |
+          if ! grep -qF "#define MS_FIRMWARE_VERSION \"${GITHUB_REF_NAME#lite-}\"" src/config.h; then
+            echo "::error::tag $GITHUB_REF_NAME does not match MS_FIRMWARE_VERSION in src/config.h"
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # Same PlatformIO pin as build.yml (pioarduino/platform-espressif32#529).
+      - name: Install PlatformIO
+        run: |
+          pip install "platformio==6.1.19" uv
+          pio pkg install -e xteink_x4
+          uv pip install --python ~/.platformio/penv/bin/python "pioarduino==6.1.19"
+
+      - name: Google Drive credentials
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.MS_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.MS_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$GOOGLE_CLIENT_ID" ] || [ -z "$GOOGLE_CLIENT_SECRET" ]; then
+            echo "::error::MS_GOOGLE_CLIENT_ID / MS_GOOGLE_CLIENT_SECRET repo secrets are missing"
+            exit 1
+          fi
+          {
+            echo '#pragma once'
+            echo "#define MS_GOOGLE_CLIENT_ID \"$GOOGLE_CLIENT_ID\""
+            echo "#define MS_GOOGLE_CLIENT_SECRET \"$GOOGLE_CLIENT_SECRET\""
+          } > src/sync/secrets.local.h
+
+      - name: Build firmware
+        run: |
+          pio run -e xteink_x4
+          cp .pio/build/xteink_x4/firmware.bin "microslate-x4-x3-${GITHUB_REF_NAME}.bin"
+
+      - name: Create pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: microslate-x4-x3-${{ github.ref_name }}.bin
+          fail_on_unmatched_files: true
+          prerelease: true
+          make_latest: false
+          body: |
+            Test build of v3 for the original Xteink X4 and the X3. Not a finished release: see the notice at the top
+            of the `dev/v3-lite` README for what is untested. Back up your notes and your current firmware first.

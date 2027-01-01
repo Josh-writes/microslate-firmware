@@ -1,5 +1,19 @@
 # MicroSlate
 
+> **This is the development branch of v3 for the original Xteink X4 and the X3 ("v3 lite"). It is a pre-release.**
+> For everyday use on the original X4, stay on [MicroSlate v2.1](https://github.com/Josh-writes/microslate-firmware/tree/v2.1).
+>
+> Where it stands:
+> - **Original X4:** starts, pairs, types, and has the faster typing refresh (Clean / Fast). Long-term use is not tested.
+> - **X3:** builds and has the screen drivers, but this branch has not run on one yet. It uses the slower standard refresh.
+> - **Memory is very tight:** about 15 KB was free after start with 139 files on the card. Transfer, cloud sync and
+>   32 KB notes still need testing on this branch.
+> - There is no update over Wi-Fi and no e-reader install on these two devices yet.
+>
+> Build it with `pio run -e xteink_x4` (one file for both), or `xteink_x4_debug` for a serial log. Flash only the app at
+> `0x10000`, and back up first. Help wanted: X3 testing, memory, Transfer and sync. See [CONTRIBUTING.md](CONTRIBUTING.md).
+> The rest of this page describes v3 in general, and some of it does not apply to these two devices.
+
 Distraction-free writing firmware for e-paper devices. Pair a **Bluetooth LE keyboard**, write, and your notes are
 saved to the SD card as plain text files, with optional sync to OneDrive, Dropbox or Google Drive.
 
@@ -234,7 +248,8 @@ pio run -e sticky_release        # firmware: .pio/build/sticky_release/firmware.
 | `e1001_release` / `e1001` | Seeed reTerminal E1001 (`e1001` keeps debug output on serial) |
 | `xteink_x4pro` | Xteink X4 Pro (experimental) |
 | `xteink_x4c` | Xteink X4 Classic |
-| `xteink_x4` | Xteink X4 (builds; v3 is not yet tested on it) |
+| `xteink_x4` | Xteink X4 and X3 (pre-release) |
+| `xteink_x4_debug` | The same, with serial output |
 | `sticky_bledump` | Test devices only: prints raw Bluetooth reports, which include everything typed. Never for daily use. |
 
 Google Drive needs a device client ID and secret in `src/sync/secrets.local.h` (git-ignored; see

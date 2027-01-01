@@ -46,6 +46,8 @@
 #if defined(FREEINK_DEVICE_STICKY) && FREEINK_DEVICE_STICKY
 #include "driver/Ssd1677Driver.h"
 #include "driver/Ssd2677Driver.h"
+#elif defined(FREEINK_DEVICE_X4) && FREEINK_DEVICE_X4
+#include "driver/Ssd1677Driver.h"
 #endif
 #include "screen_refresh.h"
 
@@ -298,6 +300,12 @@ inline void onIdle(const char* controller) {
       snprintf(extra, sizeof(extra), " wave=q%u hz=%u rows=%u stream=%u pwr=%u wavewait=%u", (unsigned)q, (unsigned)display.quickRateHz(),
                (unsigned)freeink::ssd2677LastQuickRows(), (unsigned)(us / 1000), (unsigned)(up / 1000), (unsigned)(uw / 1000));
     } else if (q) snprintf(extra, sizeof(extra), " wave=q%u hz=%u", (unsigned)q, (unsigned)display.quickRateHz());
+    else snprintf(extra, sizeof(extra), " wave=stock");
+  }
+#elif defined(FREEINK_DEVICE_X4) && FREEINK_DEVICE_X4
+  if (refresh::quick() && controller && !strcmp(controller, "SSD1677")) {   // the original X4 (an X3 has no quick)
+    const uint8_t q = freeink::ssd1677LastQuickFrames();
+    if (q) snprintf(extra, sizeof(extra), " wave=q%u", (unsigned)q);
     else snprintf(extra, sizeof(extra), " wave=stock");
   }
 #else

@@ -2,7 +2,12 @@
 
 #include "config.h"
 
-void editorInit();
+// False when the note buffers could not be had (X4, X3 short of memory): nothing may be opened or typed then.
+bool editorInit();
+// X4, X3: while Wi-Fi runs (no note open), the note buffers (about 26 KB) go to it; editorInit() takes them back.
+// Until then only the file name and title work.
+void editorReleaseBuffers();
+bool editorHasBuffers();
 void editorClear();
 void editorLoadBuffer(size_t length);  // After filling buffer externally, set length + reset cursor
 
@@ -51,7 +56,7 @@ void editorSelectAll();
 bool editorHasSelection();
 bool editorGetSelectionRange(int* lo, int* hi);
 bool editorHasClipboard();
-void editorCopy();
+bool editorCopy();   // false when nothing is selected or there is no memory for the copy
 void editorCut();
 void editorPaste();
 

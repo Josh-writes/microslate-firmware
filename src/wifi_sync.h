@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "config.h"   // UIState
 
 // Sync state machine states (exposed as int via getSyncState())
 enum class SyncState : uint8_t {
@@ -16,6 +17,10 @@ enum class SyncState : uint8_t {
 
 // Lifecycle
 void wifiSyncStart();       // Begin scanning (or auto-connect if saved creds)
+// X4, X3: the network is chosen (and a password typed) with the keyboard on; the cloud part runs after a restart
+// without Bluetooth, and leaving it restarts with the keyboard. True when loop() should restart now, onto `screen`.
+bool wifiSyncRestartWanted(UIState* screen);
+void wifiSyncResume();       // setup() after that restart: joins the same network and opens the cloud screen
 void wifiSyncStop();         // Stop everything, WiFi off
 void wifiSyncLoop();         // Poll scan/connection/HTTP
 bool isWifiSyncActive();
@@ -44,6 +49,27 @@ void wifiQuickEnd();          // Wi-Fi off (unless the Sync or Transfer screen i
 // Transfer holds Wi-Fi while its screen is open: wifiQuickEnd() leaves it alone. On the hotspot no background
 // connection may start at all (it would switch the radio back to joining a network).
 void wifiHold(bool on);
+// Call before switching Wi-Fi on. kRadioShared boards (X4, X3): Wi-Fi runs next to Bluetooth, as on v2.1. No note is
+// open on a Wi-Fi screen, so the note buffers go to Wi-Fi, with full CPU and no light sleep while it runs; false when
+// there is still not enough memory.
+bool wifiRadioReady();
+static constexpr unsigned kWifiMinFree = 60 * 1024;    // internal RAM before Wi-Fi starts (it takes about 53 KB)
+static constexpr unsigned kWifiMinBlock = 16 * 1024;
+// From loop(): once Wi-Fi is off and no Wi-Fi screen is open, the note buffers come back (kRadioShared). False when
+// the memory is left in pieces too small for them: the caller then restarts the device with wifiRadioRestart().
+bool wifiRadioLoop();
+// The screen a restart comes back to: the notes list stays the notes list, any other screen becomes the main menu.
+UIState wifiRadioRestartScreen(UIState current);
+// Restart (X4, X3) and come back on `screen` (`why` goes to the log). No note is open on or after a Wi-Fi screen, so
+// nothing is lost.
+[[noreturn]] void wifiRadioRestart(UIState screen, const char* why);
+// setup(): true after a restart from wifiRadioRestart(), and the screen to come back to (TRANSFER: the hotspot boot).
+bool wifiRadioRestarted(UIState* screen = nullptr);
+// setup(), before the note buffers (kRadioShared): the network parts that stay once Wi-Fi has run (lwIP task, event
+// loop, Arduino network events, about 17 KB) are made first, low in memory, instead of in the holes of the lent
+// buffers, so the buffers find their room again after Wi-Fi.
+void wifiRadioBoot();
+bool wifiRadioOff();   // Wi-Fi is fully off
 void wifiSetHotspot(bool on);
 bool wifiHotspotActive();
 

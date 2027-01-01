@@ -2,6 +2,7 @@
 #include "editor_layout.h"
 #include "edit_history.h"
 #include "editor_prof.h"
+#include "diag/mem_diag.h"
 #include <Arduino.h>
 #include <cstring>
 #include <algorithm>
@@ -16,7 +17,9 @@ static int cursorPosition = 0;
 // --- Selection + clipboard ---
 // selectionAnchor < 0 means no selection. When >= 0, the selection is the range
 // between it and cursorPosition (empty if they coincide). The clipboard is a
-// separate buffer that persists across notes (never cleared on load/clear).
+// separate buffer that persists across notes (never cleared on load/clear). It is
+// allocated at each copy, sized to the text: the X4 has no room for a second
+// note-sized buffer next to the note.
 static int selectionAnchor = -1;
 static char* clipboard = nullptr;
 static size_t clipboardLen = 0;
@@ -233,14 +236,24 @@ static void* editorAlloc(size_t bytes) {
   return p;
 }
 
-void editorInit() {
+static uint8_t* histBuffer = nullptr;
+
+bool editorInit() {
   if (!textBuffer) {
+    // The text and the line table are needed; without either, nothing is kept and the caller says so (2026-11-24:
+    // after Wi-Fi on the X4 the largest free piece was 12 bytes short of the text buffer, and the editor crashed).
     textBuffer = (char*)editorAlloc(TEXT_BUFFER_SIZE);
-    clipboard = (char*)editorAlloc(TEXT_BUFFER_SIZE);
     lines.grow = growLines;
-    growLines(lines, 1);
-    uint8_t* hist = (uint8_t*)editorAlloc(UNDO_HISTORY_SIZE);   // no memory: undo is off, nothing else changes
-    edhist::init(hist, hist ? UNDO_HISTORY_SIZE : 0);
+    if (!textBuffer || !growLines(lines, 1)) {
+      free(textBuffer);
+      textBuffer = nullptr;
+      free(lines.pos);
+      lines = edlayout::LineTable{};
+      DBG_PRINTLN("[EDIT] no memory for the note buffers");
+      return false;
+    }
+    histBuffer = (uint8_t*)editorAlloc(UNDO_HISTORY_SIZE);   // no memory: undo is off, nothing else changes
+    edhist::init(histBuffer, histBuffer ? UNDO_HISTORY_SIZE : 0);
   }
   edhist::clear();
   memset(textBuffer, 0, TEXT_BUFFER_SIZE);
@@ -254,7 +267,30 @@ void editorInit() {
   lineBreaksDirty = true;
   editGen++;
   editorRecalculateLines();
+  return true;
 }
+
+void editorReleaseBuffers() {
+  if (!textBuffer) return;
+  memdiag::holeMark(textBuffer, TEXT_BUFFER_SIZE);   // debug builds: what Wi-Fi leaves in their room (holeReport)
+  memdiag::holeMark(lines.pos, (size_t)lines.cap * sizeof(int));
+  memdiag::holeMark(histBuffer, UNDO_HISTORY_SIZE);
+  edhist::init(nullptr, 0);
+  free(histBuffer);
+  histBuffer = nullptr;
+  free(lines.pos);
+  lines = edlayout::LineTable{};
+  free(textBuffer);
+  textBuffer = nullptr;
+  textLength = 0;
+  cursorPosition = 0;
+  selectionAnchor = -1;
+  currentFile[0] = '\0';
+  strncpy(currentTitle, "Untitled", MAX_TITLE_LEN - 1);
+  unsavedChanges = false;
+}
+
+bool editorHasBuffers() { return textBuffer != nullptr; }
 
 void editorClear() {
   edhist::clear();   // a new note: nothing to undo
@@ -599,20 +635,28 @@ void editorSelectAll() {
 
 bool editorHasClipboard() { return clipboardLen > 0; }
 
-void editorCopy() {
+bool editorCopy() {
   int lo, hi;
-  if (!editorGetSelectionRange(&lo, &hi)) return;
+  if (!editorGetSelectionRange(&lo, &hi)) return false;
   size_t n = (size_t)(hi - lo);
   if (n >= TEXT_BUFFER_SIZE) n = TEXT_BUFFER_SIZE - 1;
+  free(clipboard);   // the old copy goes first: its room may be what the new one needs
+  clipboard = (char*)editorAlloc(n + 1);
+  clipboardLen = 0;
+  if (!clipboard) {
+    DBG_PRINTF("[EDIT] copy of %u bytes: no memory\n", (unsigned)n);
+    return false;
+  }
   memcpy(clipboard, textBuffer + lo, n);
   clipboard[n] = '\0';
   clipboardLen = n;
+  return true;
 }
 
 void editorCut() {
   int lo, hi;
   if (!editorGetSelectionRange(&lo, &hi)) return;
-  editorCopy();
+  if (!editorCopy()) return;   // not copied: the text stays
   selectionAnchor = -1;
   recordChange(lo, hi - lo, nullptr, 0, edhist::Kind::Other);
   deleteByteRange(lo, hi);  // sets cursor = lo, recalculates

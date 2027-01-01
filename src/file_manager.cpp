@@ -497,6 +497,16 @@ void refreshFileList() {
   }
   root.close();
 
+#if !defined(CONFIG_SPIRAM)
+  // No PSRAM (X4, X3): give back what the doubling left unused (64 -> 128 entries for 68 notes held 6 KB idle).
+  if (fileCap > fileCount + 8) {
+    if (void* p = realloc(fileList, (fileCount + 8) * sizeof(FileInfo))) {
+      fileList = static_cast<FileInfo*>(p);
+      fileCap = fileCount + 8;
+    }
+  }
+#endif
+
   unsigned long newest = 0;
   for (int i = 0; i < fileCount; i++) newest = std::max(newest, fileList[i].modTime);
   clockPassNewest(newest);
@@ -529,9 +539,11 @@ FileInfo* getFileList() { return fileList; }
 
 static size_t g_loadRefusedBytes = 0;
 static bool g_loadReadFailed = false;
+static bool g_loadNoMemory = false;
 size_t loadRefusedBytes() { return g_loadRefusedBytes; }
 bool loadReadFailed() { return g_loadReadFailed; }
-void loadRefusedClear() { g_loadRefusedBytes = 0; g_loadReadFailed = false; }
+bool loadNoMemory() { return g_loadNoMemory; }
+void loadRefusedClear() { g_loadRefusedBytes = 0; g_loadReadFailed = false; g_loadNoMemory = false; }
 
 // The stored style of the open note (line endings, byte-order mark); a note it does not name saves as plain LF.
 static NoteStyle g_noteStyle;
@@ -546,6 +558,11 @@ static uint8_t g_ioChunk[1024];   // card reads (open, read-back check) and the 
 static uint8_t g_ioExpect[1024];  // read-back check: what the card should hold
 
 void loadFile(const char* filename) {
+  // X4, X3: the note buffers were lent to Wi-Fi and are not back (wifiRadioLoop): nothing opens, the list says so.
+  if (!editorHasBuffers() && !editorInit()) {
+    g_loadNoMemory = true;
+    return;
+  }
   char path[320];
   snprintf(path, sizeof(path), "/notes/%s", filename);
 
@@ -724,12 +741,17 @@ bool saveCurrentFile(bool refreshList) {
   return true;
 }
 
-void createNewFile() {
+bool createNewFile() {
+  if (!editorHasBuffers() && !editorInit()) {   // X4, X3: as in loadFile()
+    g_loadNoMemory = true;
+    return false;
+  }
   g_styleFile[0] = '\0';   // the new note is plain LF, whatever name it gets
   editorClear();
   editorSetCurrentFile("");       // filename derived from title when user confirms
   editorSetCurrentTitle("Untitled");
   editorSetUnsavedChanges(true);
+  return true;
 }
 
 // Rename a file on disk to match a new title and format (ext ".txt" or ".md"), updating editor state if needed.

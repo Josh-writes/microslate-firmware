@@ -5,9 +5,14 @@
 #include "input_handler.h"
 #include "sd_backup.h"
 #include "sync/cloud_service.h"
+#include "ble_keyboard.h"
+#include "text_editor.h"
+#include <esp_heap_caps.h>
+#include <esp_pm.h>
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <Network.h>
 #include <SDCardManager.h>
 #include <Preferences.h>
 
@@ -17,6 +22,7 @@ static SyncState syncState = SyncState::SCANNING;
 static char statusText[64] = "";
 
 extern bool screenDirty;
+extern UIState currentState;
 
 // --- Network list ---
 static constexpr int MAX_NETWORKS = 20;
@@ -228,7 +234,101 @@ static void forgetCredential(const char* ssid) {
 // WiFi scanning
 // =========================================================================
 
+// X4, X3: Wi-Fi (about 53 KB) runs next to Bluetooth with the note buffers handed to it. Under the battery power
+// settings (10 MHz minimum, light sleep) the Wi-Fi scan stalled the whole X4 (2026-11-14), so PM locks hold full CPU
+// and no light sleep while Wi-Fi is in use. It froze in its scan when started with 73 KB free in small pieces
+// (2026-11-13): refusing is better than a freeze.
+static esp_pm_lock_handle_t g_wifiCpuLock = nullptr;
+static esp_pm_lock_handle_t g_wifiAwakeLock = nullptr;
+static bool g_wifiLent = false;   // note buffers released and PM locks held for Wi-Fi
+
+bool wifiRadioReady() {
+  if (!kRadioShared) return true;
+  if (!g_wifiLent) {
+    if (editorHasUnsavedChanges()) {   // every Wi-Fi screen opens with the note saved and closed
+      DBG_PRINTLN("[WIFI] not started: a note with unsaved changes is open");
+      return false;
+    }
+    editorReleaseBuffers();
+    if (!g_wifiCpuLock) esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "wifi_cpu", &g_wifiCpuLock);
+    if (!g_wifiAwakeLock) esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "wifi_awake", &g_wifiAwakeLock);
+    if (g_wifiCpuLock) esp_pm_lock_acquire(g_wifiCpuLock);
+    if (g_wifiAwakeLock) esp_pm_lock_acquire(g_wifiAwakeLock);
+    g_wifiLent = true;
+    bleHoldReconnect(true);
+    memdiag::stage("Wi-Fi: note buffers released");
+    memdiag::watchBegin("Wi-Fi in use");   // debug builds: the true low point of this Wi-Fi run (wifiRadioLoop)
+  }
+  // Wi-Fi already runs (Transfer switching from the home network to the hotspot): its memory is taken already.
+  if (!wifiRadioOff()) return true;
+  const unsigned freeB = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  const unsigned largest = (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+  if (freeB >= kWifiMinFree && largest >= kWifiMinBlock) return true;
+  DBG_PRINTF("[WIFI] not started: too little memory, %u bytes free, largest block %u\n", freeB, largest);
+  return false;
+}
+
+void wifiRadioBoot() {
+  if (!kRadioShared) return;
+  Network.begin();
+  memdiag::stage("boot: network");
+}
+
+// X4, X3: Wi-Fi can leave the memory in pieces too small for the note buffers (2026-11-29: 68 KB free, the largest
+// piece 524 B short of the 16 KB text). The device then restarts by itself and comes back on the same screen; no
+// note is open on a Wi-Fi screen, so nothing is lost. Kept in RTC memory, read only after a software restart.
+static constexpr uint32_t kReturnMagic = 0x4d535242;   // "MSRB"
+RTC_NOINIT_ATTR static uint32_t g_returnMagic;
+RTC_NOINIT_ATTR static uint8_t g_returnState;
+
+UIState wifiRadioRestartScreen(UIState s) { return s == UIState::FILE_BROWSER ? s : UIState::MAIN_MENU; }
+
+void wifiRadioRestart(UIState screen, const char* why) {
+  DBG_PRINTF("[WIFI] restarting: %s (largest piece %u B)\n", why,
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  g_returnState = (uint8_t)screen;
+  g_returnMagic = kReturnMagic;
+  Serial.flush();
+  esp_restart();
+}
+
+bool wifiRadioRestarted(UIState* screen) {
+  static int known = -1;   // asked more than once in setup(): the RTC word is cleared at the first ask
+  static UIState s = UIState::MAIN_MENU;
+  if (known < 0) {
+    known = kRadioShared && g_returnMagic == kReturnMagic && esp_reset_reason() == ESP_RST_SW;
+    g_returnMagic = 0;
+    if (known) s = (UIState)g_returnState;
+  }
+  if (known && screen) *screen = s;
+  return known;
+}
+
+bool wifiRadioLoop() {
+  if (!g_wifiLent) return true;
+  const bool done = wifiRadioOff() && !isWifiSyncActive() && !cloud::wifiInUse() &&
+                    currentState != UIState::TRANSFER && currentState != UIState::WIFI_SYNC;
+  if (!done) return true;
+  if (g_wifiAwakeLock) esp_pm_lock_release(g_wifiAwakeLock);
+  if (g_wifiCpuLock) esp_pm_lock_release(g_wifiCpuLock);
+  g_wifiLent = false;
+  memdiag::watchEnd();
+  memdiag::holeReport();
+  if (!editorInit()) return false;
+  memdiag::stage("Wi-Fi off: note buffers back");
+  bleHoldReconnect(false);
+  return true;
+}
+
+bool wifiRadioOff() { return WiFi.getMode() == WIFI_OFF; }
+
 static void beginScan() {
+  if (!wifiRadioReady()) {
+    syncState = SyncState::CONNECT_FAILED;
+    strcpy(statusText, "Not enough memory for Wi-Fi");
+    screenDirty = true;
+    return;
+  }
   syncState = SyncState::SCANNING;
   strcpy(statusText, "Scanning...");
   networkCount = 0;
@@ -342,9 +442,41 @@ static void beginConnect(const char* ssid, const char* pass) {
   DBG_PRINTF("[SYNC] Connecting to %s\n", ssid);
 }
 
+// X4, X3: the cloud part (HTTPS, about 40 KB) runs after a restart without Bluetooth. The network joined is kept in
+// RTC memory for that one restart (a password typed and not saved included), then cleared.
+struct SyncBoot {
+  uint32_t magic;
+  char ssid[33];
+  char pass[MAX_PASSWORD_LEN + 1];
+};
+static constexpr uint32_t kSyncMagic = 0x4d535359;   // "MSSY"
+RTC_NOINIT_ATTR static SyncBoot g_syncBoot;
+static bool g_syncRestart = false;
+static UIState g_syncRestartTo = UIState::MAIN_MENU;
+
+bool wifiSyncRestartWanted(UIState* screen) {
+  if (!g_syncRestart) return false;
+  *screen = g_syncRestartTo;
+  return true;
+}
+
 // Wi-Fi is up: open the cloud screen (it starts a sync by itself when signed in). The old PC sync over the local
 // network (Python script, /api/files) is retired; Transfer replaces it (2026-10-29).
 static void enterSyncingState() {
+  if (kRadioShared && !blePaused()) {   // X4, X3 with the keyboard on: restart without it, on this network
+    const String ssid = WiFi.SSID();
+    snprintf(g_syncBoot.ssid, sizeof(g_syncBoot.ssid), "%s", ssid.length() ? ssid.c_str() : connectingSSID);
+    // The live STA config is the password that actually joined, including an unsaved password or an open network.
+    // A stored credential (or passwordBuf from an earlier attempt) may describe a different connection.
+    const String pass = WiFi.psk();
+    snprintf(g_syncBoot.pass, sizeof(g_syncBoot.pass), "%s", pass.c_str());
+    g_syncBoot.magic = kSyncMagic;
+    g_syncRestartTo = UIState::WIFI_SYNC;
+    g_syncRestart = true;
+    snprintf(statusText, sizeof(statusText), "Starting sync...");
+    screenDirty = true;
+    return;
+  }
   syncState = SyncState::CLOUD;
   snprintf(statusText, sizeof(statusText), "%s", cloud::providerName());
   cloud::screenOpen();
@@ -603,6 +735,7 @@ bool wifiQuickBegin() {
   prefs.end();
   if (quick.n <= 0) return false;
   quick.idx = 0;
+  if (!wifiRadioReady()) return false;
   quick.state = QuickWifi::Connecting;
   // Look first: only saved networks that are actually in range are tried (no 10 s wait on one that is not).
   WiFi.mode(WIFI_STA);
@@ -713,6 +846,25 @@ void wifiSyncStart() {
   DBG_PRINTLN("[SYNC] WiFi sync started");
 }
 
+void wifiSyncResume() {
+  SyncBoot b = g_syncBoot;
+  g_syncBoot.magic = 0;
+  memset(g_syncBoot.pass, 0, sizeof(g_syncBoot.pass));
+  syncActive = true;
+  wifiPrefs.begin("wifi_creds", false);
+  currentState = UIState::WIFI_SYNC;
+  if (b.magic != kSyncMagic || !b.ssid[0] || !wifiRadioReady()) {   // nothing to rejoin: the usual scan
+    memset(b.pass, 0, sizeof(b.pass));
+    skipAutoConnectOnce = false;
+    beginScan();
+    return;
+  }
+  usedSavedPassword = true;   // chosen before the restart: no save question again
+  autoConnectAttempted = true;
+  beginConnect(b.ssid, b.pass);
+  memset(b.pass, 0, sizeof(b.pass));
+}
+
 void wifiSyncStop() {
   if (!syncActive) return;
   const bool adding = addMode;
@@ -733,6 +885,10 @@ void wifiSyncStop() {
   extern UIState currentState;
   currentState = adding ? UIState::SETTINGS : UIState::MAIN_MENU;
   screenDirty = true;
+  if (blePaused()) {   // X4, X3 sync boot: a restart brings the keyboard back (loop() asks wifiSyncRestartWanted())
+    g_syncRestartTo = currentState;
+    g_syncRestart = true;
+  }
 
   DBG_PRINTLN("[SYNC] WiFi sync stopped");
 }

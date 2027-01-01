@@ -23,9 +23,10 @@ void loadFile(const char* filename);
 // notice until a key or tap clears it. The file itself is never touched.
 size_t loadRefusedBytes();
 bool loadReadFailed();       // the last open stopped short (card pulled, bad sector): nothing was opened
+bool loadNoMemory();         // X4, X3: the note buffers could not be had (after Wi-Fi): nothing was opened
 void loadRefusedClear();
 bool saveCurrentFile(bool refreshList = true);
-void createNewFile();
+bool createNewFile();   // false: no memory for the note (loadNoMemory)
 // Notes are .txt or .md (one format per note; work order 1.10). ext is ".txt" or ".md".
 bool isNoteFileName(const char* name);
 const char* noteExtOf(const char* filename);   // ".md" for an .md note, else ".txt"

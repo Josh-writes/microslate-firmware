@@ -76,6 +76,8 @@ bool autoReconnectEnabled = true;
 static constexpr uint16_t BG_SCAN_INTERVAL_MS = 100;
 static constexpr uint16_t BG_SCAN_WINDOW_MS = 15;
 static bool bgScanning = false;
+static bool g_blePaused = false;   // kRadioShared: a Wi-Fi boot, Bluetooth not started (bleSkipForWifi)
+static bool g_reconnectHold = false;   // kRadioShared: Wi-Fi runs, no reconnect (bleHoldReconnect)
 static unsigned long bgScanTriedMs = 0;   // a failed start is retried once a second, not every loop
 static portMUX_TYPE bgHitMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool bgHitPending = false;
@@ -914,6 +916,8 @@ static void connectWorkerLoop(void*) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     runConnect();
     connectTaskHandle = nullptr;   // every path ends in connectTaskExit(); this is a guard
+    // Stack never touched so far (bytes): sizes the stack on the C3, where 32 KB is scarce.
+    DBG_PRINTF("[BLE] connect task: %u bytes of stack never used\n", (unsigned)uxTaskGetStackHighWaterMark(nullptr));
   }
 }
 
@@ -922,9 +926,18 @@ static void connectWorkerLoop(void*) {
 // sufficient before but overflows during full service discovery on the Logitech.
 // Raised from 20480: keyboards with even heavier service trees (e.g. some split/ZMK
 // boards) still panicked during discovery at 20480.
+// The C3 (RISC-V, no register windows) needs far less: an MX Keys Mini connection used about 2 KB of the 32 KB
+// (X4, 2026-11-13), and the X4 ran out of memory mid-connection while the task held the other 30 KB. The task lives
+// for the whole session, so its stack is memory the editor never gets back: 6 KB is three times the most it used
+// (the Keys-To-Go 2 and MX Keys Mini, 2026-11-14).
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+static constexpr uint32_t kConnectStack = 6144;
+#else
+static constexpr uint32_t kConnectStack = 32768;
+#endif
 static bool ensureConnectWorker() {
   if (connectWorker) return true;
-  if (xTaskCreate(connectWorkerLoop, "ble_conn", 32768, NULL, 1, &connectWorker) == pdPASS) return true;
+  if (xTaskCreate(connectWorkerLoop, "ble_conn", kConnectStack, NULL, 1, &connectWorker) == pdPASS) return true;
   connectWorker = nullptr;
   DBG_PRINTF("[BLE] Could not start the connect task: %u bytes free, largest block %u\n",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -1159,6 +1172,7 @@ static constexpr int kTxPowerStepCount =
 static int g_txPowerIdx = 0;  // index into kTxPowerSteps; 0 => -9 dBm
 
 static void applyBleTxPower() {
+  if (g_blePaused) return;   // a Wi-Fi boot: the next normal boot applies it
   NimBLEDevice::setPower(kTxPowerSteps[g_txPowerIdx]);
 }
 
@@ -1257,7 +1271,23 @@ void bleSetup() {
   }
 }
 
+// X4, X3: Wi-Fi runs next to Bluetooth, except the Transfer hotspot and a sync: a phone's traffic left the hotspot
+// under 2 KB next to the keyboard (2026-12-01) and HTTPS needs about 40 KB more, so these run after a restart without
+// Bluetooth (transfer_service.cpp, wifi_sync.cpp).
+bool blePaused() { return g_blePaused; }
+
+void bleSkipForWifi() {
+  g_blePaused = true;
+  DBG_PRINTLN("[BLE] not started: Wi-Fi runs without the keyboard");
+}
+
+void bleHoldReconnect(bool hold) {
+  if (hold != g_reconnectHold) DBG_PRINTF("[BLE] reconnect %s\n", hold ? "held while Wi-Fi runs" : "allowed again");
+  g_reconnectHold = hold;
+}
+
 void bleLoop() {
+  if (g_blePaused) return;
   // Flush a deferred SD backup requested by the ble_conn task (first-time pairing).
   // Runs here on the main task so it can never overlap an e-ink refresh on the
   // shared SPI bus. Wait until the connect task has fully exited.
@@ -1300,10 +1330,10 @@ void bleLoop() {
   }
 
   // Auto-reconnect: listen for any stored keyboard and connect when one advertises.
-  const bool waiting = bleState == BLEState::DISCONNECTED && autoReconnectEnabled &&
+  const bool waiting = bleState == BLEState::DISCONNECTED && autoReconnectEnabled && !g_reconnectHold &&
                        connectTaskHandle == nullptr && !isScanning && nvs_loadCount() > 0;
   if (!waiting) {
-    if (bgScanning && (bleState == BLEState::CONNECTED || !autoReconnectEnabled)) bgScanStop();
+    if (bgScanning && (bleState == BLEState::CONNECTED || !autoReconnectEnabled || g_reconnectHold)) bgScanStop();
     return;
   }
   if (connectRetryAtMs && (long)(millis() - connectRetryAtMs) < 0) return;
@@ -1352,6 +1382,7 @@ void cancelPendingConnection() {
 }
 
 void startDeviceScan(bool keepList) {
+  if (g_blePaused) return;
   cancelPendingConnection();
 
   bgScanStop();
@@ -1376,7 +1407,7 @@ void startDeviceScan(bool keepList) {
 }
 
 void stopDeviceScan() {
-  NimBLEDevice::getScan()->stop();
+  if (!g_blePaused) NimBLEDevice::getScan()->stop();
   isScanning = false;
   continuousScanning = false;
   bgScanning = false;
@@ -1500,6 +1531,7 @@ bool pairedKeyboardNeedsRepair(int index) {
   if (index < 0 || index >= nvs_loadCount()) return false;
   if (nvs_loadNeedsRepair(index)) return true;
   std::string addr = nvs_loadAddr(index);
+  if (g_blePaused) return false;   // no stack to ask while Wi-Fi runs
   return !addr.empty() && !NimBLEDevice::isBonded(NimBLEAddress(addr, nvs_loadType(index)));
 }
 
@@ -1516,7 +1548,7 @@ bool removePairedKeyboard(int index) {
 
   // Delete NimBLE bond for the keyboard being removed
   std::string addr = nvs_loadAddr(index);
-  if (!addr.empty()) {
+  if (!addr.empty() && !g_blePaused) {   // Bluetooth off for Wi-Fi: the old bond is replaced if it pairs again
     NimBLEDevice::deleteBond(NimBLEAddress(addr, nvs_loadType(index)));
   }
 
@@ -1550,6 +1582,7 @@ bool removePairedKeyboard(int index) {
 }
 
 void connectToPairedKeyboard(int index) {
+  if (g_blePaused) return;   // a Wi-Fi boot: no Bluetooth until the restart after it
   int count = nvs_loadCount();
   if (index < 0 || index >= count) return;
 

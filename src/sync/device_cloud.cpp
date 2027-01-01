@@ -386,18 +386,27 @@ void workerTask(void*) {
 
 }  // namespace
 
-DeviceTransport::DeviceTransport() {
-  if (g_task) return;
+DeviceTransport::DeviceTransport() {}
+
+// The worker is made at the first request, not at boot: its 16 KB stack is room the X4 needs for Bluetooth until a
+// sync actually runs.
+static bool ensureWorker() {
+  if (g_task) return true;
   // 16 KB stack: the TLS handshake runs here. Core 0 on the S3 (the Arduino loop runs on core 1); unpinned on the C3.
 #if CONFIG_FREERTOS_UNICORE
-  xTaskCreate(workerTask, "ms_https", 16384, nullptr, 1, &g_task);
+  if (xTaskCreate(workerTask, "ms_https", 16384, nullptr, 1, &g_task) == pdPASS) return true;
 #else
-  xTaskCreatePinnedToCore(workerTask, "ms_https", 16384, nullptr, 1, &g_task, 0);
+  if (xTaskCreatePinnedToCore(workerTask, "ms_https", 16384, nullptr, 1, &g_task, 0) == pdPASS) return true;
 #endif
+  g_task = nullptr;
+  DBG_PRINTF("[http] could not start the worker: %u bytes free, largest block %u\n",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  return false;
 }
 
 bool DeviceTransport::begin(const HttpRequest& req) {
-  if (g_state.load() != kIdle || !g_task) return false;
+  if (g_state.load() != kIdle || !ensureWorker()) return false;
   g_req = req;
   g_state.store(kRequested);
   xTaskNotifyGive(g_task);

@@ -1,3 +1,4 @@
+#include "diag/mem_diag.h"
 #include <Arduino.h>
 #include <HalDisplay.h>
 #include <HalGPIO.h>
@@ -92,6 +93,7 @@ int bluetoothDeviceSelection = 0;
 int uiBarFocus = -1;   // Bluetooth screen: -1 = device list has focus, 0..3 = bottom-bar button
 int pairedKeyboardSelection = 0;
 bool pairedForgetPending = false;   // true while a "Forget keyboard?" confirmation is armed
+int actionMenuSel = -1;   // button-only layout: highlighted choice of the menu Select opened on a row, -1 = closed
 Orientation currentOrientation = Orientation::PORTRAIT;
 
 int charsPerLine = 40;
@@ -201,7 +203,11 @@ static void updateScreen() {
     case UIState::MAIN_MENU:         drawMainMenu(renderer, gpio); break;
     case UIState::FILE_BROWSER:
       if (cloud::browseHoldActive()) drawCloudNotice(renderer, gpio, cloud::holdNotice());
-      else if (loadReadFailed()) {
+      else if (loadNoMemory()) {
+        drawCloudNotice(renderer, gpio, "Not enough memory to open a note",
+                        "Wi-Fi left the memory in pieces.\nHold the power button to sleep, wake it,\n"
+                        "then open the note again.\n\nPress any key to go back.");
+      } else if (loadReadFailed()) {
         drawCloudNotice(renderer, gpio, "This note could not be read",
                         "The SD card stopped before the end of the note.\nThe file has not been changed.\n\n"
                         "Press any key to go back.");
@@ -242,10 +248,28 @@ static void updateScreen() {
   touchScrollDiscard();  // drop scroll requests the screen had no list to take
 }
 
+// X4, X3: the current screen with the "One moment..." box over it, sent at once (a quick refresh, no flash). Shown
+// before a restart for the note buffers and sent again after it (setup), so the restart looks like a short wait.
+static void showRestartFrame() {
+  while (renderer.isRefreshing()) renderer.pollRefresh();   // a redraw still running finishes first
+  renderer.setHoldFrame(true);
+  screenDirty = true;
+  updateScreen();
+  renderer.setHoldFrame(false);
+  drawRestartOverlay(renderer);
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+
+// Presses read during a blocking redraw (readButtonsDuringRefresh), taken by processPhysicalButtons.
+static volatile uint8_t pressedDuringRefresh = 0;
+static TaskHandle_t loopTask = nullptr;
+static bool readButtonsDuringRefresh(int8_t busyPin, uint8_t busyLevel);
+
 void setup() {
   BoardConfig::holdPowerRails();  // Sticky: PWR_HOLD/PWR_LOCK must be driven before anything else
   DBG_INIT();
   DBG_PRINTLN("MicroSlate starting...");
+  memdiag::stage("boot: start");
   msswitch::begin();
 #ifndef RELEASE_BUILD
   // Every failed allocation, with what was left: out-of-memory reboots during sync (2026-10-30) gave no culprit.
@@ -274,6 +298,7 @@ void setup() {
 
   gpio.begin();
   powerManager.begin();
+  memdiag::stage("boot: gpio, power");
 #if !FREEINK_MCU_C3
   // S3 boards (Sticky): the SD card and the e-ink panel share one SPI bus and the
   // card must be mounted BEFORE the display starts, as CrossPoint does. Starting
@@ -288,24 +313,39 @@ void setup() {
   freeink::applyXteinkDisplayController();
   GfxRenderer::setPanelInset(12, 8);
 #endif
-  display.begin();
+  // X4: back from a restart for the note buffers (wifi_sync.h), the panel still shows the screen with the "One
+  // moment..." box. It is not cleared; the end of setup() takes it from there. The X3's panel keeps its own baseline
+  // and is not checked yet: it clears as after any start.
+  const bool seamless = wifiRadioRestarted() && !gpio.deviceIsX3();
+  display.begin(seamless);
+#if !defined(CONFIG_SPIRAM)
+  // The redraw blocks the loop on these boards (HalDisplay::beginRefresh): read the buttons during it.
+  loopTask = xTaskGetCurrentTaskHandle();
+  display.setRefreshWaitHook(readButtonsDuringRefresh);
+#endif
   light::begin();
   refresh::begin();
+  memdiag::stage("boot: display");
   MS_LAT(begin(display.controllerName()));
 
   renderer.setFadingFix(true);  // Power down display analog circuits after each refresh — reduces idle drain
   rendererSetup(renderer);
+  memdiag::stage("boot: renderer");
 
   // Load the UI settings early so the startup screen uses the saved orientation
   uiprefs::load();
   refresh::applyCursor();   // the cursor style of the refresh mode in use
   applyOrientation();
 
+  wifiRadioBoot();   // X4, X3: before the note buffers (wifi_sync.h)
   editorInit();
+  memdiag::stage("boot: editor");
   inputSetup();
   wallclock::begin();   // the clock chip's time, before the card: notes are dated from it
   fileManagerSetup();
+  memdiag::stage("boot: files, SD");
   cloud::init();   // OneDrive sync service (idle until the user connects an account)
+  memdiag::stage("boot: cloud init");
   sleepscr::init();   // sleep screen choice (Stock or My pictures)
 
   // NVS wiped by a firmware flash: take the settings from the SD copy
@@ -315,8 +355,16 @@ void setup() {
     DBG_PRINTLN("UI prefs restored from SD backup");
   }
   keyboardLayoutsInit(uiprefs::layoutFile(), uiprefs::legacyLayout());   // reads /microslate/layouts on the SD card
+  memdiag::stage("boot: layouts");
 
-  bleSetup();
+  // X4, X3: back from the restart for the Transfer hotspot or a sync, which run without the keyboard.
+  UIState back = UIState::MAIN_MENU;
+  const bool restarted = wifiRadioRestarted(&back);
+  const bool hotspotBoot = restarted && back == UIState::TRANSFER;
+  const bool syncBoot = restarted && back == UIState::WIFI_SYNC;
+  if (hotspotBoot || syncBoot) bleSkipForWifi();
+  else bleSetup();
+  memdiag::stage("boot: bluetooth");
 
   // Enable automatic light sleep between loop iterations.
   // CONFIG_PM_ENABLE and CONFIG_FREERTOS_USE_TICKLESS_IDLE come from
@@ -327,6 +375,7 @@ void setup() {
 #else
   constexpr int kMaxCpuMhz = 80;
 #endif
+  // While Wi-Fi runs on the X4/X3, wifiRadioReady() holds full speed and no light sleep (PM locks).
   esp_pm_config_t pm_config = {
     .max_freq_mhz = kMaxCpuMhz,
     .min_freq_mhz = 10,
@@ -349,18 +398,28 @@ void setup() {
   // Initialize auto-reconnect to enabled by default
   autoReconnectEnabled = true;
 
+  if (hotspotBoot) transfer::resumeHotspot();
+  else if (syncBoot) wifiSyncResume();
+  else if (restarted) currentState = back;   // X4, X3: where the restart after Wi-Fi left
   // No keyboard paired yet (first start, or all forgotten): start on the Bluetooth screen, which scans on entry.
-  if (getPairedKeyboardCount() == 0) currentState = UIState::BLUETOOTH_SETTINGS;
+  if (!hotspotBoot && !syncBoot && getPairedKeyboardCount() == 0) currentState = UIState::BLUETOOTH_SETTINGS;
 
   // Dual boot: what is in the other app slot, and after a MicroSlate update the reader it wrote over comes back.
   readers::boot();
+  memdiag::stage("boot: ready");
 
   DBG_PRINTLN("MicroSlate ready.");
 
-  // The display needs one FULL_REFRESH after power-on to initialize its analog
-  // circuits before FAST_REFRESH will work.
-  renderer.clearScreen();
-  renderer.displayBuffer(HalDisplay::FULL_REFRESH);
+  if (seamless) {
+    // The panel shows this screen with the box. Sending the same picture changes nothing on the glass and gives the
+    // display its baseline; the loop then draws the screen without the box, a quick refresh with no flash.
+    showRestartFrame();
+  } else {
+    // The display needs one FULL_REFRESH after power-on to initialize its analog
+    // circuits before FAST_REFRESH will work.
+    renderer.clearScreen();
+    renderer.displayBuffer(HalDisplay::FULL_REFRESH);
+  }
 
   screenDirty = true;
 }
@@ -394,8 +453,11 @@ void enterDeepSleep(SleepReason reason) {
   // Stop the BLE controller: left running it arms an RTC timer wakeup, so the
   // device woke itself a few seconds after "sleeping" (wake cause = TIMER).
   if (NimBLEDevice::isInitialized()) NimBLEDevice::deinit(true);
+  memdiag::stage("sleep: bluetooth off");
 
   display.deepSleep();     // Power down display first
+  DBG_PRINTLN("sleep: display off, waiting for the power button to be released");
+  Serial.flush();
   powerManager.startDeepSleep(gpio);   // Waits for power button release, then sleeps
   // Will not return - device is asleep
 }
@@ -440,6 +502,20 @@ static void tapKey(uint8_t k) {
   enqueueKeyEvent(k, 0, false);
 }
 
+// Buttons pressed while the panel redraws. Without PSRAM (X4, X3) the redraw blocks the loop for about half a second,
+// and a tap made then was lost. The display calls this over and over during that wait (main task only).
+static bool readButtonsDuringRefresh(int8_t, uint8_t) {
+  if (xTaskGetCurrentTaskHandle() != loopTask) return false;   // a wait in another task: the driver waits as usual
+  gpio.update();
+  static const uint8_t kButtons[] = {HalGPIO::BTN_UP,      HalGPIO::BTN_DOWN,    HalGPIO::BTN_LEFT,
+                                     HalGPIO::BTN_RIGHT,   HalGPIO::BTN_CONFIRM, HalGPIO::BTN_BACK};
+  for (const uint8_t b : kButtons) {
+    if (gpio.wasPressed(b)) pressedDuringRefresh |= (uint8_t)(1u << b);
+  }
+  delay(4);
+  return true;
+}
+
 static void processPhysicalButtons() {
   static bool btnUpLast = false;
   static bool btnDownLast = false;
@@ -448,17 +524,49 @@ static void processPhysicalButtons() {
   static bool btnConfirmLast = false;
   static bool btnBackLast = false;
 
+  // A press made during the last redraw counts as pressed now, even if the button is already up again.
+  const uint8_t missed = pressedDuringRefresh;
+  pressedDuringRefresh = 0;
+  auto during = [missed](uint8_t b) { return (missed & (1u << b)) != 0; };
+#if !defined(RELEASE_BUILD)
+  if (missed) DBG_PRINTF("[BTN] pressed during the redraw: 0x%02x\n", missed);
+#endif
+
   // Use isPressed() — persistent debounced state.  With one-shot scanning
   // (radio quiet during navigation), InputManager debounce works reliably.
-  bool btnUp      = gpio.isPressed(HalGPIO::BTN_UP);
-  bool btnDown    = gpio.isPressed(HalGPIO::BTN_DOWN);
-  bool btnLeft    = gpio.isPressed(HalGPIO::BTN_LEFT);
-  bool btnRight   = gpio.isPressed(HalGPIO::BTN_RIGHT);
+  bool btnUp      = gpio.isPressed(HalGPIO::BTN_UP) || during(HalGPIO::BTN_UP);
+  bool btnDown    = gpio.isPressed(HalGPIO::BTN_DOWN) || during(HalGPIO::BTN_DOWN);
+  bool btnLeft    = gpio.isPressed(HalGPIO::BTN_LEFT) || during(HalGPIO::BTN_LEFT);
+  bool btnRight   = gpio.isPressed(HalGPIO::BTN_RIGHT) || during(HalGPIO::BTN_RIGHT);
   // Boards with one shared confirm/power key (E1001, Sticky) report a click as a one-tick press event,
   // not a held state, so accept either.
-  bool btnConfirm = gpio.isPressed(HalGPIO::BTN_CONFIRM) || gpio.wasPressed(HalGPIO::BTN_CONFIRM);
+  bool btnConfirm = gpio.isPressed(HalGPIO::BTN_CONFIRM) || gpio.wasPressed(HalGPIO::BTN_CONFIRM) ||
+                    during(HalGPIO::BTN_CONFIRM);
   // The X4 Pro has no Back button: its touch Home key below the screen is Back.
-  bool btnBack    = gpio.isPressed(HalGPIO::BTN_BACK) || (gpio.hasHomeKey() && gpio.wasHomeKeyPressed());
+  bool btnBack    = gpio.isPressed(HalGPIO::BTN_BACK) || (gpio.hasHomeKey() && gpio.wasHomeKeyPressed()) ||
+                    during(HalGPIO::BTN_BACK);
+#if !defined(RELEASE_BUILD)
+  {
+    // Debug: each change of the raw buttons (before the orientation swap), to check the mapping on a new board.
+    static uint8_t lastRaw = 0;
+    const uint8_t raw = (btnUp << 0) | (btnDown << 1) | (btnLeft << 2) | (btnRight << 3) | (btnConfirm << 4) | (btnBack << 5);
+    if (raw != lastRaw) {
+      DBG_PRINTF("[BTN] up%d down%d left%d right%d confirm%d back%d, orientation %d, screen %d\n", btnUp, btnDown,
+                 btnLeft, btnRight, btnConfirm, btnBack, (int)renderer.getOrientation(), (int)currentState);
+      lastRaw = raw;
+    }
+    // The X4/X3 ladder voltages (GPIO1: Back/Confirm/Left/Right, GPIO2: Up/Down) when they move.
+    if (gpio.isXteinkDevice()) {
+      static int lastA1 = -1000, lastA2 = -1000;
+      const int a1 = analogRead(1), a2 = analogRead(2);
+      if (abs(a1 - lastA1) > 200 || abs(a2 - lastA2) > 200) {
+        DBG_PRINTF("[BTN] adc gpio1 %d gpio2 %d\n", a1, a2);
+        lastA1 = a1;
+        lastA2 = a2;
+      }
+    }
+  }
+#endif
 
   // Follow the screen orientation: with the picture upside down (PortraitInverted)
   // or in LandscapeClockwise the physical Up/Down side buttons and the Left/Right
@@ -470,10 +578,10 @@ static void processPhysicalButtons() {
       std::swap(btnUp, btnDown);
       std::swap(btnLeft, btnRight);
     }
-    // X4 Classic held sideways (as on the X4, c670bbe on v3lite): the front row runs down one side of the screen and
-    // the side pair along the top or bottom. Each button then moves the way it sits: the front Right/Left (top/bottom
-    // of the row) are Up/Down, the side Up/Down are Left/Right. The swap above already turned LandscapeClockwise into
-    // the LandscapeCounterClockwise arrangement.
+    // X4, X3 and X4 Classic held sideways: the front row runs down one side of the screen and the side pair along the
+    // top or bottom. Each button then moves the way it sits: the front Right/Left (top/bottom of the row) are Up/Down,
+    // the side Up/Down are Left/Right. In LandscapeCounterClockwise the row is on the right, Right at its top, and the
+    // pair is along the top; the swap above already turned LandscapeClockwise into the same arrangement.
     if (kFrontRowAndSidePair && (o == GfxRenderer::LandscapeCounterClockwise || o == GfxRenderer::LandscapeClockwise)) {
       const bool frontTop = btnRight, frontBottom = btnLeft, pairLeft = btnUp, pairRight = btnDown;
       btnUp = frontTop;
@@ -753,6 +861,21 @@ void loop() {
     }
   }
   lastState = currentState;
+
+  if (!wifiRadioLoop()) {   // X4, X3: Wi-Fi left no room for the note buffers
+    currentState = wifiRadioRestartScreen(currentState);
+    showRestartFrame();
+    wifiRadioRestart(currentState, "the note buffers do not fit after Wi-Fi");
+  }
+  {
+    UIState to;   // X4, X3: into or out of the Transfer hotspot or a sync, which run without the keyboard
+    if (transfer::restartWanted(&to) || wifiSyncRestartWanted(&to)) {
+      showRestartFrame();
+      wifiRadioRestart(to, to == UIState::TRANSFER    ? "Transfer hotspot, keyboard off"
+                           : to == UIState::WIFI_SYNC ? "sync, keyboard off"
+                                                      : "Wi-Fi done, keyboard back");
+    }
+  }
 
   // Process BLE (connection handling, scan completion detection)
   bleLoop();

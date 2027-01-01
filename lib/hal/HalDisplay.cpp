@@ -78,7 +78,17 @@ void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
 void HalDisplay::waitRefreshComplete() { einkDisplay.waitRefreshComplete(); }
 
 void HalDisplay::beginRefresh(HalDisplay::RefreshMode mode, bool turnOffScreen) {
+#if defined(CONFIG_SPIRAM)
   einkDisplay.triggerDisplayAsync(convertRefreshMode(mode), turnOffScreen);
+#else
+  // No PSRAM (X4, X3): the background refresh needs a 48 KB copy of the frame, which is the room Bluetooth needs.
+  // The refresh finishes here instead.
+  displayBuffer(mode, turnOffScreen);
+#endif
+}
+
+void HalDisplay::setRefreshWaitHook(bool (*hook)(int8_t busyPin, uint8_t busyLevel)) {
+  einkDisplay.setBusyWaitSliceHook(hook);
 }
 
 bool HalDisplay::isRefreshing() const { return einkDisplay.isRefreshPending(); }

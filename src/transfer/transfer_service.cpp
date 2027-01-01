@@ -11,6 +11,8 @@
 #include "../update/update_notice.h"
 #include "../settings_menu.h"
 #include "../sync/cloud_service.h"
+#include "../diag/mem_diag.h"
+#include "../ble_keyboard.h"
 #include "../key_latency.h"
 #include "../update/fw_update.h"
 
@@ -21,6 +23,8 @@
 #include <SDCardManager.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_attr.h>
+#include <esp_heap_caps.h>
 #include <esp_random.h>
 #if !defined(RELEASE_BUILD)
 #include <esp_ota_ops.h>
@@ -67,6 +71,19 @@ int g_sent = 0;
 WebServer* g_server = nullptr;
 DNSServer* g_dns = nullptr;
 View g_view;
+
+// X4, X3: the hotspot runs after a restart without Bluetooth (about 60 KB more). Next to the keyboard a phone's
+// traffic left it under 2 KB and pages stalled (2026-12-01). What the screen shares is kept across the restart.
+struct HotspotBoot {
+  uint32_t magic;
+  uint8_t backTo;
+  bool one, picture;
+  char file[MAX_FILENAME_LEN];
+};
+constexpr uint32_t kHotspotMagic = 0x4d534850;   // "MSHP"
+RTC_NOINIT_ATTR HotspotBoot g_hotspotBoot;
+bool g_restartWanted = false;
+UIState g_restartTo = UIState::MAIN_MENU;
 
 uint32_t rnd() { return esp_random(); }
 
@@ -390,14 +407,18 @@ bool startServer() {
   g_server->begin();
   WiFi.setSleep(false);   // answer at once; only while the screen is open
   MDNS.end();
-  if (MDNS.begin(kHostName)) MDNS.addService("http", "tcp", 80);
+  // microslate.local only on a home network: on the hotspot the screen shows the address (and the phone opens the page
+  // by itself where the hotspot answers every name). The name service needs a few KB the hotspot does not have on the
+  // X4/X3.
+  if (!g_hotspot && MDNS.begin(kHostName)) MDNS.addService("http", "tcp", 80);
   const IPAddress ip = g_hotspot ? WiFi.softAPIP() : WiFi.localIP();
   snprintf(g_ip, sizeof(g_ip), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
   if (!g_hotspot) g_ssid = WiFi.SSID().c_str();
   g_phase = Phase::Ready;
   screenDirty = true;
-  DBG_PRINTF("[XFER] serving %s at http://%s/%s/ (%s.local) on %s%s\n", g_what, g_ip, g_code.c_str(), kHostName,
-             g_ssid.c_str(), g_hotspot ? " (hotspot)" : "");
+  memdiag::stage(g_hotspot ? "Transfer: hotspot page up" : "Transfer: page up");
+  DBG_PRINTF("[XFER] serving %s at http://%s/%s/ on %s%s\n", g_what, g_ip, g_code.c_str(), g_ssid.c_str(),
+             g_hotspot ? " (hotspot)" : " (microslate.local)");
   return true;
 }
 
@@ -415,7 +436,17 @@ void stopServer() {
   MDNS.end();
 }
 
+// X4, X3 without room for Wi-Fi (wifiRadioReady): say so instead of starting it.
+static bool noRoomForWifi() {
+  if (wifiRadioReady()) return false;
+  g_error = "Not enough memory for Wi-Fi";
+  g_phase = Phase::Failed;
+  screenDirty = true;
+  return true;
+}
+
 void startHotspot() {
+  if (noRoomForWifi()) return;
   stopServer();
   cloud::radioTakenOver();   // a sync in progress is stopped; it runs again later
   wifiSetHotspot(true);
@@ -425,7 +456,8 @@ void startHotspot() {
   char ssid[24];
   snprintf(ssid, sizeof(ssid), "MicroSlate-%02X%02X", (unsigned)((mac >> 32) & 0xFF), (unsigned)((mac >> 40) & 0xFF));
   g_ssid = ssid;
-  if (!WiFi.softAP(ssid, g_pass.c_str(), 1, 0, 4)) {
+  // One phone at a time: every joined phone takes memory (the X4/X3 have little left with the hotspot up).
+  if (!WiFi.softAP(ssid, g_pass.c_str(), 1, 0, 1)) {
     DBG_PRINTLN("[XFER] hotspot did not start");
     WiFi.mode(WIFI_OFF);
     wifiSetHotspot(false);   // else cloud sync and saved-network Wi-Fi stay blocked until a restart
@@ -436,9 +468,14 @@ void startHotspot() {
   }
   delay(100);
   g_hotspot = true;
-  g_dns = new DNSServer();
-  g_dns->setErrorReplyCode(DNSReplyCode::NoError);
-  g_dns->start(53, "*", WiFi.softAPIP());
+  // Every name answered with the hotspot's address makes the phone pop the page up by itself, but it also sends all of
+  // the phone's apps to the device at once. The X4/X3 run out of memory under that (2026-11-30: 16 KB free to 2 KB
+  // within 30 s of a phone joining), so there the page is opened from its code or address instead.
+  if (!kRadioShared) {
+    g_dns = new DNSServer();
+    g_dns->setErrorReplyCode(DNSReplyCode::NoError);
+    g_dns->start(53, "*", WiFi.softAPIP());
+  }
   startServer();
 }
 
@@ -446,14 +483,26 @@ void beginLooking() {
   g_hotspot = false;
   g_error = "";
   if (WiFi.status() == WL_CONNECTED) { startServer(); return; }   // a recent sync left Wi-Fi up
+  if (noRoomForWifi()) return;
   if (wifiQuickBegin()) { g_phase = Phase::Looking; screenDirty = true; return; }
   g_phase = Phase::NoWifi;   // no saved network at all
   screenDirty = true;
 }
 
-}  // namespace
+// "Start hotspot" / "Use hotspot". X4, X3 with the keyboard on: restart into the hotspot instead (loop() asks
+// restartWanted()); the screen comes back the same, on the hotspot.
+void hotspot() {
+  if (!kRadioShared || blePaused()) { startHotspot(); return; }
+  g_hotspotBoot.backTo = (uint8_t)g_backTo;
+  g_hotspotBoot.one = g_one;
+  g_hotspotBoot.picture = g_picture;
+  snprintf(g_hotspotBoot.file, sizeof(g_hotspotBoot.file), "%s", g_one && g_list ? g_list[0].file : "");
+  g_hotspotBoot.magic = kHotspotMagic;
+  g_restartTo = UIState::TRANSFER;
+  g_restartWanted = true;
+}
 
-void open(const char* noteFile, UIState backTo) {
+void prepare(const char* noteFile, UIState backTo) {
   if (g_phase != Phase::Off) stop();
   g_backTo = backTo;
   g_one = noteFile && noteFile[0];
@@ -466,10 +515,9 @@ void open(const char* noteFile, UIState backTo) {
   wifiHold(true);   // background sync must not switch Wi-Fi off under the page
   currentState = UIState::TRANSFER;
   DBG_PRINTF("[XFER] open: %s\n", g_what);
-  beginLooking();
 }
 
-void openPicture(UIState backTo) {
+void preparePicture(UIState backTo) {
   if (g_phase != Phase::Off) stop();
   g_backTo = backTo;
   g_one = false;
@@ -483,7 +531,33 @@ void openPicture(UIState backTo) {
   wifiHold(true);
   currentState = UIState::TRANSFER;
   DBG_PRINTLN("[XFER] open: sleep picture");
+}
+
+}  // namespace
+
+void open(const char* noteFile, UIState backTo) {
+  prepare(noteFile, backTo);
   beginLooking();
+}
+
+void openPicture(UIState backTo) {
+  preparePicture(backTo);
+  beginLooking();
+}
+
+bool restartWanted(UIState* screen) {
+  if (!g_restartWanted) return false;
+  *screen = g_restartTo;
+  return true;
+}
+
+void resumeHotspot() {
+  const HotspotBoot b = g_hotspotBoot;
+  g_hotspotBoot.magic = 0;
+  if (b.magic != kHotspotMagic) { currentState = UIState::MAIN_MENU; return; }
+  if (b.picture) preparePicture((UIState)b.backTo);
+  else prepare(b.one ? b.file : nullptr, (UIState)b.backTo);
+  startHotspot();
 }
 
 void stop() {
@@ -508,6 +582,11 @@ void stop() {
 }
 
 void close() {
+  if (blePaused()) {   // X4, X3 hotspot boot: a restart brings the keyboard back (loop() asks restartWanted())
+    g_restartTo = wifiRadioRestartScreen(g_backTo);
+    g_restartWanted = true;
+    return;
+  }
   const bool one = g_one;
   char file[MAX_FILENAME_LEN] = "";
   if (one && g_list) snprintf(file, sizeof(file), "%s", g_list[0].file);
@@ -529,6 +608,14 @@ void loop() {
   if (currentState != UIState::TRANSFER) { stop(); return; }   // left by the power button or a home swipe
   switch (g_phase) {
     case Phase::Looking: {
+#if !defined(RELEASE_BUILD)
+      static unsigned long beat = 0;   // the loop is alive while it looks (the X4 scan stall, 2026-11-14)
+      if (millis() - beat > 1000) {
+        beat = millis();
+        DBG_PRINTF("[XFER] looking: scan %d, status %d, %u bytes free\n", (int)WiFi.scanComplete(), (int)WiFi.status(),
+                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+      }
+#endif
       const QuickWifi q = wifiQuickPoll();
       if (q == QuickWifi::Connected) startServer();
       else if (q == QuickWifi::Failed || q == QuickWifi::Idle) { g_phase = Phase::NoWifi; screenDirty = true; }
@@ -569,11 +656,13 @@ static void openWifiSettings() {
 
 void key(uint8_t k) {
   if (k == HID_KEY_ESCAPE) { close(); return; }
+  // X4, X3 hotspot without the keyboard: leaving is all there is to do, so any button does it.
+  if (blePaused() && g_phase == Phase::Ready && k) { close(); return; }
   if (g_phase == Phase::NoWifi && (k == HID_KEY_RIGHT || k == HID_KEY_DOWN)) { openWifiSettings(); return; }
   if (k != HID_KEY_ENTER) return;
   switch (g_phase) {
-    case Phase::NoWifi: startHotspot(); break;            // Start hotspot
-    case Phase::Ready: if (!g_hotspot) startHotspot(); break;   // Use hotspot (guest and office networks often
+    case Phase::NoWifi: hotspot(); break;                 // Start hotspot
+    case Phase::Ready: if (!g_hotspot) hotspot(); break;  // Use hotspot (guest and office networks often
                                                              // keep devices from reaching each other)
     case Phase::Failed: beginLooking(); break;            // Try again
     default: break;

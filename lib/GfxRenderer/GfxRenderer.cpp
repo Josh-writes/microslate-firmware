@@ -630,10 +630,12 @@ void GfxRenderer::invertScreen() const {
 }
 
 void GfxRenderer::displayBuffer(const HalDisplay::RefreshMode refreshMode) const {
+  if (holdFrame) return;
   display.displayBuffer(refreshMode, fadingFix);
 }
 
 void GfxRenderer::beginRefresh(const HalDisplay::RefreshMode refreshMode) const {
+  if (holdFrame) return;
   display.beginRefresh(refreshMode, fadingFix);
 }
 

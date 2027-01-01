@@ -27,6 +27,11 @@ void close();      // stop and go back to where Transfer was opened from
 void stop();       // stop without changing the screen (sleep, or the screen was left another way)
 void loop();       // every loop(); cheap when off
 void key(uint8_t key);   // Esc / Enter (bar buttons arrive as Esc / Enter)
+// X4, X3: the hotspot runs after a restart without Bluetooth, and leaving it restarts with the keyboard. True when
+// loop() should restart now, onto `screen` (TRANSFER: into the hotspot).
+bool restartWanted(UIState* screen);
+// setup() after the restart into the hotspot: the same Transfer screen, straight on the hotspot.
+void resumeHotspot();
 
 struct View {
   Phase phase;

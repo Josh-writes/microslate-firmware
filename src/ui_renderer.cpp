@@ -105,6 +105,7 @@ extern bool btShowAllDevices;
 extern int uiBarFocus;
 extern int pairedKeyboardSelection;
 extern bool pairedForgetPending;
+extern int actionMenuSel;
 extern int myWordsSel;
 extern bool myWordsRemovePending;
 extern Orientation currentOrientation;
@@ -207,6 +208,7 @@ static void drawBleStatus(GfxRenderer& renderer, int x, int y) {
     case BLEState::CONNECTING:   status = "Connecting..."; break;
     case BLEState::DISCONNECTED: status = "KB Disconnected"; break;
   }
+  if (blePaused()) status = "Keyboard off while Wi-Fi is on";   // X4, X3: back when Transfer or Sync closes
   drawClippedText(renderer, FONT_SMALL, x, y, status, 0, !darkMode);
 }
 
@@ -394,7 +396,7 @@ static void drawButtonBar(GfxRenderer& r, const BarButton (&btns)[4], bool tc, i
         else snprintf(lab, sizeof(lab), "%s", btns[idx].label);
         drawClippedText(r, LIST_FONT_B, x + 10, top + (BAR_H - lh) / 2, lab, w - 20, sel ? !tc : tc);
       }
-    } else if ((deleteConfirmPending || pairedForgetPending) && btns[0].label && btns[1].label) {
+    } else if ((deleteConfirmPending || pairedForgetPending || settingsForgetPending) && btns[0].label && btns[1].label) {
       char hint[64];
       snprintf(hint, sizeof(hint), "Select: %s    Any other key: %s", btns[1].label, btns[0].label);
       clippedLine(r, 5, top - 3, sw - 5, top - 3, tc);
@@ -508,10 +510,10 @@ uint8_t uiBarMask() {
     // Only a "Back" row, on the screens that have list navigation.
     switch (currentState) {
       case UIState::FILE_BROWSER:       return 0;                                                // a key guide, no buttons
-      case UIState::PAIRED_KEYBOARDS:   return pairedForgetPending ? 0 : (getPairedKeyboardCount() > 0 ? 9 : 1);  // Back / Forget
+      // Keyboards and saved networks: Forget is in the menu Select opens on the row (actionMenuItems).
+      case UIState::PAIRED_KEYBOARDS:   return pairedForgetPending ? 0 : 1;                                       // Back
       case UIState::BLUETOOTH_SETTINGS: return 1 | (btBarMask() & 8);                                            // Back / Scan
-      case UIState::SETTINGS:           // Back (/ Forget on a saved Wi-Fi network)
-        return settingKind(settingsTab, settingsSelection - 1) == SettingKind::SavedWifi ? 9 : 1;
+      case UIState::SETTINGS:           return settingsForgetPending ? 0 : 1;                                     // Back
       case UIState::SLEEP_PICTURES:     return sleepPicDeletePending ? 0 : 9;                   // Back / Add (Delete on a picture and in preview)
       case UIState::MY_WORDS:           return myWordsRemovePending ? 0 : 1;                    // Back
       default:                          return 0;
@@ -557,6 +559,60 @@ uint8_t uiBarMask() {
       return 0x7;                                              // Back / Change / Reset
     default:
       return 0;
+  }
+}
+
+// Button-only layout: what Select on the highlighted row offers, for a paired keyboard or a saved Wi-Fi network.
+// Returns the number of choices (0 = this row has no menu; Select does what it always did) and the row's name.
+// The last choice is always Cancel. Shared with the input handler.
+int actionMenuItems(const char* items[4], char* title, size_t titleSize) {
+  title[0] = '\0';
+  if (!CLASSIC) return 0;
+  if (currentState == UIState::PAIRED_KEYBOARDS && pairedKeyboardSelection < getPairedKeyboardCount()) {
+    std::string addr, name; uint8_t addrType;
+    getPairedKeyboard(pairedKeyboardSelection, addr, name, addrType);
+    snprintf(title, titleSize, "%s", name.c_str());
+    const bool thisOne = isKeyboardConnected() && getCurrentDeviceAddress() == addr;
+    items[0] = thisOne ? "Disconnect" : "Connect";
+    items[1] = "Forget";
+    items[2] = "Cancel";
+    return 3;
+  }
+  if (currentState == UIState::SETTINGS && settingsSelection > 0 &&
+      settingKind(settingsTab, settingsSelection - 1) == SettingKind::SavedWifi) {
+    snprintf(title, titleSize, "%s", settingLabel(settingsTab, settingsSelection - 1));
+    items[0] = "Use this network first";
+    items[1] = "Forget";
+    items[2] = "Cancel";
+    return 3;
+  }
+  return 0;
+}
+
+// The menu itself: a framed box over the list with the row's name and its choices, the highlighted one filled.
+static void drawActionMenu(GfxRenderer& r, bool tc) {
+  if (actionMenuSel < 0) return;
+  const char* items[4] = {};
+  char title[48];
+  const int n = actionMenuItems(items, title, sizeof(title));
+  if (n <= 0) { actionMenuSel = -1; return; }
+  if (actionMenuSel >= n) actionMenuSel = n - 1;
+  const int sw = r.getScreenWidth();
+  const int lhL = r.getLineHeight(LIST_FONT_L);
+  const int lhB = r.getLineHeight(LIST_FONT_B);
+  const int w = sw * 2 / 3;
+  const int x = (sw - w) / 2;
+  const int titleH = lhL + 24;
+  const int h = titleH + n * LIST_ROW_PITCH + 10;
+  const int y = HDR_H + 20;
+  clippedFillRect(r, x, y, w, h, !tc);   // clear what is under the box
+  r.drawRect(x, y, w, h, 3, tc);
+  drawClippedText(r, LIST_FONT_L, x + 16, y + 12, title, w - 32, tc, EpdFontFamily::BOLD);
+  for (int i = 0; i < n; i++) {
+    const int ry = y + titleH + i * LIST_ROW_PITCH;
+    const bool sel = (i == actionMenuSel);
+    if (sel) clippedFillRect(r, x + 8, ry, w - 16, LIST_ROW_H, tc);
+    drawClippedText(r, LIST_FONT_B, x + 24, ry + (LIST_ROW_H - lhB) / 2, items[i], w - 48, sel ? !tc : tc);
   }
 }
 
@@ -1887,6 +1943,7 @@ void drawSettingsMenu(GfxRenderer& renderer, HalGPIO& gpio) {
     if (settingsForgetPending) bar[0].label = "Cancel";
     else bar[1] = {"Prefer", true};
     bar[3] = {"Forget", true};
+    if (CLASSIC && settingsForgetPending) bar[1] = {"Forget", true};   // the hint: "Select: Forget"
   } else if (selKind == SettingKind::Value) {
     bar[2] = kBarLeft;
     bar[3] = kBarRight;
@@ -1894,6 +1951,7 @@ void drawSettingsMenu(GfxRenderer& renderer, HalGPIO& gpio) {
     bar[1] = {"Open", true};
   }
   drawButtonBar(renderer, bar, tc, barFocus);
+  drawActionMenu(renderer, tc);
   (void)sh;
 
   renderer.beginRefresh(HalDisplay::FAST_REFRESH);
@@ -2194,6 +2252,7 @@ void drawPairedKeyboardsMenu(GfxRenderer& renderer, HalGPIO& gpio) {
     {"Forget", count > 0},
   };
   drawButtonBar(renderer, bar, tc, barFocus);
+  drawActionMenu(renderer, tc);
 
   renderer.beginRefresh(HalDisplay::FAST_REFRESH);
 }
@@ -2406,7 +2465,8 @@ void drawSyncScreen(GfxRenderer& renderer, HalGPIO& gpio) {
 
   if (darkMode) clippedFillRect(renderer, 0, 0, sw, sh, true);
 
-  drawScreenHeader(renderer, gpio, wifiAdding() ? "Add Wi-Fi" : "Sync", tc);
+  // X4, X3 sync boot: the keyboard is off until Back (a restart brings it back).
+  drawScreenHeader(renderer, gpio, wifiAdding() ? "Add Wi-Fi" : blePaused() ? "Sync (keyboard off)" : "Sync", tc);
 
   const SyncState state = getSyncState();
   const int top = HDR_H + 16;
@@ -2547,7 +2607,9 @@ void drawSyncScreen(GfxRenderer& renderer, HalGPIO& gpio) {
     }
 
     case SyncState::CONNECT_FAILED: {
-      drawClippedText(renderer, LIST_FONT_L, 20, top, "Connection failed", sw - 40, tc, EpdFontFamily::BOLD);
+      const char* why = getSyncStatusText();   // "Connection failed", or why Wi-Fi did not start
+      drawClippedText(renderer, LIST_FONT_L, 20, top, why[0] ? why : "Connection failed", sw - 40, tc,
+                      EpdFontFamily::BOLD);
       bar[1] = {"Retry", true};
       break;
     }
@@ -2649,6 +2711,8 @@ void drawTransferScreen(GfxRenderer& renderer, HalGPIO& gpio) {
   char what[64];
   if (v.picture) snprintf(what, sizeof(what), "Send a sleep picture from your phone");
   else snprintf(what, sizeof(what), "Sharing: %s", v.what);
+  // X4, X3: the hotspot runs without Bluetooth; say so, or keys seem to do nothing.
+  if (blePaused()) snprintf(what, sizeof(what), "Keyboard off. Press any button to finish.");
   char sent[32] = "";
   if (v.sent > 0) snprintf(sent, sizeof(sent), v.picture ? "%d received" : "%d sent", v.sent);
 
@@ -2698,10 +2762,11 @@ void drawTransferScreen(GfxRenderer& renderer, HalGPIO& gpio) {
         drawXferBlock(renderer, s_xferQr[0], url, 20, y0, sw - 40, areaH, lines, 6, !portrait, tc);
         bar[1] = {"Use hotspot", true};
       } else {
-        char wifiQr[128], netName[48], pass[40];
+        char wifiQr[128], netName[48], pass[40], addr[40];
         snprintf(wifiQr, sizeof(wifiQr), "%s", transfer::wifiQrText(v.ssid, v.password).c_str());
         snprintf(netName, sizeof(netName), "Name: %s", v.ssid);
         snprintf(pass, sizeof(pass), "Password: %s", v.password);
+        snprintf(addr, sizeof(addr), "%s/%s", v.ip, v.code);   // no microslate.local on the hotspot
         const XferLine join[] = {
             {"1. Join this Wi-Fi", LIST_FONT_B, true},
             {netName, FONT_UI, false},
@@ -2709,18 +2774,17 @@ void drawTransferScreen(GfxRenderer& renderer, HalGPIO& gpio) {
         };
         const XferLine page[] = {
             {"2. Open", LIST_FONT_B, true},
-            {name, FONT_UI, true},
-            {ipText, FONT_SMALL, false},
+            {addr, FONT_UI, true},
             {sent, FONT_UI, true},
         };
         if (portrait) {   // one above the other, each code beside its text
           const int h = (areaH - 12) / 2;
           drawXferBlock(renderer, s_xferQr[1], wifiQr, 20, y0, sw - 40, h, join, 3, true, tc);
-          drawXferBlock(renderer, s_xferQr[0], url, 20, y0 + h + 12, sw - 40, h, page, 4, true, tc);
+          drawXferBlock(renderer, s_xferQr[0], url, 20, y0 + h + 12, sw - 40, h, page, 3, true, tc);
         } else {          // side by side, each code above its text
           const int w = (sw - 60) / 2;
           drawXferBlock(renderer, s_xferQr[1], wifiQr, 20, y0, w, areaH, join, 3, false, tc);
-          drawXferBlock(renderer, s_xferQr[0], url, 40 + w, y0, w, areaH, page, 4, false, tc);
+          drawXferBlock(renderer, s_xferQr[0], url, 40 + w, y0, w, areaH, page, 3, false, tc);
         }
       }
       break;
@@ -2732,11 +2796,13 @@ void drawTransferScreen(GfxRenderer& renderer, HalGPIO& gpio) {
 
   if (CLASSIC) {
     // Button-only device: say what the two buttons do.
-    char hint[64];
+    char hint[96];
     if (bar[1].label && bar[2].label)
       snprintf(hint, sizeof(hint), "Select: %s   Down: %s   Back: Exit", bar[1].label, bar[2].label);
     else if (bar[1].label) snprintf(hint, sizeof(hint), "Select: %s    Back: Exit", bar[1].label);
     else snprintf(hint, sizeof(hint), "Back: Exit");
+    // X4, X3: Bluetooth is off for the hotspot; Back brings the keyboard back.
+    if (blePaused()) strncat(hint, "   (keyboard off until you exit)", sizeof(hint) - strlen(hint) - 1);
     const int top2 = barTopY(renderer);
     clippedLine(renderer, 5, top2 - 3, sw - 5, top2 - 3, tc);
     drawClippedText(renderer, FONT_SMALL, 10, top2 + (BAR_H - renderer.getLineHeight(FONT_SMALL)) / 2, hint, sw - 20, tc);
@@ -3064,6 +3130,18 @@ void drawReaderScreen(GfxRenderer& renderer, HalGPIO& gpio) {
   }
   drawButtonBar(renderer, bar, tc, -1);
   renderer.beginRefresh(HalDisplay::FAST_REFRESH);
+}
+
+void drawRestartOverlay(GfxRenderer& renderer) {
+  const char* text = "One Moment...";
+  const bool tc = !darkMode;
+  const int tw = renderer.getTextWidth(LIST_FONT_L, text, EpdFontFamily::BOLD);
+  const int lh = renderer.getLineHeight(LIST_FONT_L);
+  const int w = tw + 48, h = lh + 36;
+  const int x = (renderer.getScreenWidth() - w) / 2, y = (renderer.getScreenHeight() - h) / 2;
+  clippedFillRect(renderer, x - 3, y - 3, w + 6, h + 6, tc);   // 3 px frame
+  clippedFillRect(renderer, x, y, w, h, !tc);
+  drawClippedText(renderer, LIST_FONT_L, x + 24, y + 18, text, tw + 8, tc, EpdFontFamily::BOLD);
 }
 
 // Centered notice, used while the notes list waits for OneDrive.

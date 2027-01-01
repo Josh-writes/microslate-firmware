@@ -35,6 +35,7 @@ extern int bluetoothDeviceSelection;
 extern bool btShowAllDevices;
 extern int pairedKeyboardSelection;
 extern bool pairedForgetPending;
+extern int actionMenuSel;
 extern int myWordsSel;
 extern bool myWordsRemovePending;
 extern int layoutEdKey;
@@ -136,6 +137,7 @@ void pairedValue(char* out, size_t n) {
 void pairedOpen() {
   pairedKeyboardSelection = 0;
   pairedForgetPending = false;
+  actionMenuSel = -1;
   currentState = UIState::PAIRED_KEYBOARDS;
 }
 

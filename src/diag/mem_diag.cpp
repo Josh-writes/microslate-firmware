@@ -70,16 +70,16 @@ void logStage() {
   if (g_watching.load() && heap_caps_monitor_local_minimum_free_size_start() == ESP_OK) g_stepWindow = true;
 }
 
-// Stack each task has never touched (bytes). Tasks are found by name, so a missing one is skipped.
+// Every task (CONFIG_FREERTOS_USE_TRACE_FACILITY, on in these builds): what each one never used is what its stack
+// could give up.
 void logStacks() {
-  static const char* names[] = {"loopTask", "ms_https", "ble_conn", "nimble_host", "wifi", "tiT", "esp_timer", "sys_evt"};
-  char line[256];
-  int n = snprintf(line, sizeof(line), "[MEM] stack never used (bytes):");
-  for (const char* name : names) {
-    TaskHandle_t h = xTaskGetHandle(name);
-    if (!h || n >= (int)sizeof(line)) continue;
-    n += snprintf(line + n, sizeof(line) - n, " %s=%u", name, (unsigned)uxTaskGetStackHighWaterMark(h));
-  }
+  static TaskStatus_t tasks[24];
+  const UBaseType_t count = uxTaskGetSystemState(tasks, 24, nullptr);
+  char line[512];
+  int n = snprintf(line, sizeof(line), "[MEM] %u tasks, stack never used (bytes):", (unsigned)count);
+  for (UBaseType_t i = 0; i < count && n < (int)sizeof(line); i++)
+    n += snprintf(line + n, sizeof(line) - n, " %s=%u", tasks[i].pcTaskName,
+                  (unsigned)(tasks[i].usStackHighWaterMark * sizeof(StackType_t)));
   Serial.println(line);
 }
 
@@ -133,6 +133,60 @@ void watchEnd() {
 void wifiOff() {
   setStage("Wi-Fi off");
   logStage();
+}
+
+namespace {
+uintptr_t g_holeLo = UINTPTR_MAX, g_holeHi = 0;
+
+// The walk holds the heap lock with interrupts off: it only copies, holeReport() prints afterwards (2026-11-29: a
+// print inside the walk waited on the USB serial and the interrupt watchdog reset the X4).
+struct HoleBlock {
+  int32_t at;
+  uint32_t size, w[4];
+  bool used;
+};
+HoleBlock g_holeBlocks[96];
+unsigned g_holeCount = 0;
+
+bool holeBlock(walker_heap_into_t, walker_block_info_t b, void*) {
+  const uintptr_t p = (uintptr_t)b.ptr;
+  if (p + b.size <= g_holeLo || p >= g_holeHi) return true;
+  if (g_holeCount < sizeof(g_holeBlocks) / sizeof(g_holeBlocks[0])) {
+    HoleBlock& h = g_holeBlocks[g_holeCount];
+    h.at = (int32_t)(p - g_holeLo);
+    h.size = (uint32_t)b.size;
+    h.used = b.used;
+    for (int i = 0; i < 4; i++) h.w[i] = (b.used && b.size >= 16) ? ((const uint32_t*)b.ptr)[i] : 0;
+  }
+  g_holeCount++;
+  return true;
+}
+}  // namespace
+
+void holeMark(const void* p, size_t n) {
+  if (!p) return;
+  const uintptr_t a = (uintptr_t)p;
+  if (a < g_holeLo) g_holeLo = a;
+  if (a + n > g_holeHi) g_holeHi = a + n;
+}
+
+void holeReport() {
+  if (g_holeHi <= g_holeLo) return;
+  g_holeCount = 0;
+  heap_caps_walk(MALLOC_CAP_INTERNAL, holeBlock, nullptr);
+  Serial.printf("[MEM] hole: %u B span the note buffers left; %u blocks in it:\n", (unsigned)(g_holeHi - g_holeLo),
+                g_holeCount);
+  const unsigned shown = g_holeCount < 96 ? g_holeCount : 96;
+  for (unsigned i = 0; i < shown; i++) {
+    const HoleBlock& h = g_holeBlocks[i];
+    if (h.used)
+      Serial.printf("[MEM] hole:   %+d %u B used, starts %08x %08x %08x %08x\n", (int)h.at, (unsigned)h.size,
+                    (unsigned)h.w[0], (unsigned)h.w[1], (unsigned)h.w[2], (unsigned)h.w[3]);
+    else
+      Serial.printf("[MEM] hole:   %+d %u B free\n", (int)h.at, (unsigned)h.size);
+  }
+  g_holeLo = UINTPTR_MAX;
+  g_holeHi = 0;
 }
 
 }  // namespace memdiag

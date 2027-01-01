@@ -30,6 +30,9 @@ int getVisibleDeviceIndices(bool showAll, int* idxOut, int maxOut,
 
 void bleSetup();
 void bleLoop();
+bool blePaused();   // X4, X3: Bluetooth not started, for the Transfer hotspot or a sync (bleSkipForWifi)
+// setup() instead of bleSetup() after the restart for the hotspot or a sync: no Bluetooth until the restart after it.
+void bleSkipForWifi();
 bool isKeyboardConnected();
 bool bleConnectBusy();        // a connection was asked for or is being made (pairing code included)
 uint8_t bleHeldModifiers();   // Shift/Ctrl/Alt/Win bits held now (from the last report)
@@ -46,6 +49,9 @@ std::string getCurrentDeviceAddress();
 
 // Global flag to control auto-reconnect behavior
 extern bool autoReconnectEnabled;
+// X4, X3 while Wi-Fi runs: a keyboard that drops is not reconnected until Wi-Fi is off. A reconnect builds the
+// keyboard's service objects (about 70 small blocks), and inside Wi-Fi they land where the note buffers were.
+void bleHoldReconnect(bool hold);
 
 // Max keyboards that can be stored
 static constexpr int MAX_PAIRED_KEYBOARDS = 4;

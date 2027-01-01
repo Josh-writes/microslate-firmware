@@ -77,6 +77,10 @@ class HalDisplay {
   bool isRefreshing() const;
   bool pollRefresh();
 
+  // Called over and over while a refresh blocks (FreeInk's busy-wait slice hook): it waits a little each call and
+  // returns true, or returns false to leave the waiting to the driver. Lets the app read its buttons mid-refresh.
+  void setRefreshWaitHook(bool (*hook)(int8_t busyPin, uint8_t busyLevel));
+
   // Output polarity. The framebuffer remains in normal polarity; inversion is
   // applied by the display driver while sending it to the panel.
   void setInverted(bool inverted);

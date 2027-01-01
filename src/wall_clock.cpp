@@ -158,7 +158,8 @@ void waitNetTurn() {
 
 bool poll() {
   // Any Wi-Fi connection (not the transfer hotspot) asks once per boot; SNTP keeps the time up to date after that.
-  requestNetTime();
+  // X4, X3: only the cloud sync asks (cloud_service.cpp): its 4 KB task during Transfer is memory the page needs.
+  if (!kRadioShared) requestNetTime();
   if (!g_netFresh.exchange(false)) return false;
   const time_t t = time(nullptr);
   if (t <= kPlausible) return false;

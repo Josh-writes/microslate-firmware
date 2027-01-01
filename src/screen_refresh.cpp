@@ -90,6 +90,8 @@ void begin() {
     g_betaFrames[1] = static_cast<uint8_t>(f + (f + 1) / 2);
     g_betaFrames[2] = f;
     g_betaFrames[3] = static_cast<uint8_t>(f > 3 ? f - f / 3 : f);
+#elif defined(MS_QUICK_TUNING)
+    g_beta = false;   // a panel being tuned: Clean / Fast, the tuning keys set the waveform (beta levels would reset it)
 #else
     g_beta = !display.quickRefreshTuned();
     for (uint8_t l = 1; l <= 3; ++l) g_betaFrames[l] = display.quickBetaFrames(l);

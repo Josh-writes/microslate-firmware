@@ -31,5 +31,9 @@ constexpr int kEditorTabSpaces = 4;
 int editorTabWidth(GfxRenderer& renderer, int fontId);
 int editorTextAdvance(GfxRenderer& renderer, int fontId, const char* text, int len);
 
+// X4, X3: the "One moment..." box drawn over the screen while the device restarts for the note buffers (main.cpp).
+// Only draws; the caller sends the frame.
+void drawRestartOverlay(GfxRenderer& renderer);
+
 // Centered notice while the notes list waits for the OneDrive check.
 void drawCloudNotice(GfxRenderer& renderer, HalGPIO& gpio, const char* text, const char* sub = nullptr);

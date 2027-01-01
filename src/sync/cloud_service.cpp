@@ -2,6 +2,8 @@
 #include "../update/update_notice.h"
 
 #include "../config.h"
+#include "../ble_keyboard.h"
+#include <HalGPIO.h>
 #include "../file_manager.h"
 #include "../input_handler.h"
 #include "../wall_clock.h"
@@ -152,6 +154,12 @@ void dirty() { screenDirty = true; }
 const char* pname() { return g_provider ? g_provider->name() : "the cloud"; }
 
 void loadSettings() {
+  // Lite is manual-only, even if the NVS settings came from another build. Do not overwrite those saved settings.
+  if (kRadioShared) {
+    g_settings.autoPause = g_settings.autoClose = g_settings.autoBrowse = false;
+    g_settings.writeMinutes = 0;
+    return;
+  }
   Preferences p;
   if (!p.begin(kNs, true)) return;
   g_settings.autoPause = p.getBool("auto_pause", true);
@@ -259,10 +267,15 @@ void failBeforeStart(const char* msg, SyncEngine::Error e) {
   dirty();
 }
 
+static bool g_sleepFlush = false;   // flushBeforeSleep is running
+
 bool startJob(Job j) {
   if (!g_inited || g_sdLost || g_engine->busy() || g_phase == Phase::Connecting || g_phase == Phase::TimeWait) return false;
   if (wifiHotspotActive()) return false;   // Transfer's hotspot has the radio; no internet there anyway
   if (wifiAdding()) return false;          // Settings is scanning to add a network; the push waits
+  // X4, X3: only the explicit Sync screen in a keyboard-off boot may start HTTPS. A saved auto-sync setting or
+  // a sleep flush must not start TLS alongside BLE on the C3.
+  if (kRadioShared && (!g_screenActive || !blePaused())) return false;
   if (j == Job::Sync && !g_signedCache) return false;
   g_job = j;
   g_phaseStart = millis();
@@ -384,10 +397,8 @@ static void addProvider(msync::Provider* p, const char* clientId) {
   cfg.deviceTag = "x4pro";
 #elif defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC
   cfg.deviceTag = "x4classic";
-#elif defined(FREEINK_DEVICE_X3) && FREEINK_DEVICE_X3
-  cfg.deviceTag = "x3";
-#elif defined(FREEINK_DEVICE_X4) && FREEINK_DEVICE_X4
-  cfg.deviceTag = "x4";
+#elif FREEINK_MCU_C3
+  cfg.deviceTag = gpio.deviceIsX3() ? "x3" : "x4";   // one binary for both, detected at boot
 #else
   cfg.deviceTag = "microslate";
 #endif
@@ -500,7 +511,8 @@ void loop() {
     case Phase::Linger:
       if (g_pushPending && g_signedCache && !g_screenActive && offlineWaitOver(now) &&
           (g_pushImmediate || now - g_lastStartMs >= kMinBackgroundGapMs)) { startJob(Job::Sync); break; }
-      if (now >= g_lingerEnd && !g_screenActive && !updnotice::busy()) teardown();   // a Check for updates rides on it
+      // X4, X3: no lingering, the keyboard is waiting for Wi-Fi to go off. A Check for updates rides on it.
+      if ((now >= g_lingerEnd || kRadioShared) && !g_screenActive && !updnotice::busy()) teardown();
       break;
   }
 
@@ -654,8 +666,10 @@ void onNotesDeleted(const char* const* names, int n) {
 }
 
 void flushBeforeSleep() {
+  if (kRadioShared) return;   // manual sync only; a normal lite boot still has Bluetooth allocated here
   if (!g_inited || g_sdLost ||!g_settings.autoClose || !g_signedCache) return;
   if (!g_pushPending && !g_engine->busy()) return;
+  g_sleepFlush = true;
   const uint32_t deadline = millis() + kSleepFlushMs;
   g_pushImmediate = true;
   if (!g_engine->busy() && g_phase != Phase::Connecting && g_phase != Phase::TimeWait) startJob(Job::Sync);
@@ -861,6 +875,7 @@ bool screenKey(uint8_t key, uint8_t mods) {
     return false;
   }
   if (key == HID_KEY_BAR0 + 2 || key == HID_KEY_A) {
+    if (kRadioShared) return false;
     // Cycle: off, on, then on with a timed backup while writing (5, 10, 15, 30 minutes).
     static const uint8_t kSteps[] = {0, 5, 10, 15, 30};
     const bool all = g_settings.autoPause && g_settings.autoClose && g_settings.autoBrowse;
@@ -1011,6 +1026,14 @@ const ScreenModel& screenModel() {
       line("%s", p);
       p = nl ? nl + 1 : nullptr;
     }
+  }
+  if (kRadioShared) {
+    line("Sync now backs up your notes.");
+    m.bar[0] = "Back";
+    m.bar[1] = "Sync now";
+    m.bar[3] = several ? "Switch cloud" : "Sign out";
+    if (kClassicUi) line(several ? "Keys: C switch cloud, O sign out" : "Keys: O sign out");
+    return m;
   }
   const bool all = g_settings.autoPause && g_settings.autoClose && g_settings.autoBrowse;
   const bool none = !g_settings.autoPause && !g_settings.autoClose && !g_settings.autoBrowse;

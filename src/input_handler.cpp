@@ -198,6 +198,8 @@ extern bool btShowAllDevices;
 extern int uiBarFocus;
 extern int pairedKeyboardSelection;
 extern bool pairedForgetPending;
+extern int actionMenuSel;
+int actionMenuItems(const char* items[4], char* title, size_t titleSize);   // ui_renderer.cpp
 extern int charsPerLine;
 extern bool screenDirty;
 extern char renameBuffer[];
@@ -756,6 +758,25 @@ static bool barNav(const KeyEvent& e, int& sel, int count, int& activate) {
   return false;
 }
 
+// The menu Select opens on a keyboard or a saved network (button-only layout, actionMenuItems): Up/Down move,
+// Select picks, Back closes. Returns the picked choice, or -1 while it stays open or when it closes without one.
+static int actionMenuKey(uint8_t key) {
+  const char* items[4] = {};
+  char title[48];
+  const int n = actionMenuItems(items, title, sizeof(title));
+  screenDirty = true;
+  if (n <= 0) { actionMenuSel = -1; return -1; }
+  if (key == HID_KEY_UP) actionMenuSel = (actionMenuSel + n - 1) % n;
+  else if (key == HID_KEY_DOWN) actionMenuSel = (actionMenuSel + 1) % n;
+  else if (key == HID_KEY_ESCAPE) actionMenuSel = -1;
+  else if (key == HID_KEY_ENTER) {
+    const int c = actionMenuSel;
+    actionMenuSel = -1;
+    return c == n - 1 ? -1 : c;   // the last choice is Cancel
+  }
+  return -1;
+}
+
 // Bar button -> the key the screen's older handlers already understand.
 static uint8_t barKey(int idx, uint8_t third, uint8_t fourth) {
   switch (idx) {
@@ -838,8 +859,11 @@ static void dispatchEvent(const KeyEvent& event) {
           screenDirty = true;
         } else if (item == MainItem::Settings) {
           wifiSavedRefresh();
-          settingsSelection = 1;   // the open tab's first row
+          // Button-only layout: start on the tab strip, so Left/Right pick a tab rather than change a setting.
+          // Touch layout: the open tab's first row.
+          settingsSelection = kClassicUi ? 0 : 1;
           settingsForgetPending = false;
+          actionMenuSel = -1;
           currentState = UIState::SETTINGS;
           screenDirty = true;
         } else if (item == MainItem::Transfer) {
@@ -871,7 +895,7 @@ static void dispatchEvent(const KeyEvent& event) {
       }
 
       // "This note is too large to open": any key (or a tap, which arrives as Enter) goes back to the list.
-      if (loadRefusedBytes() || loadReadFailed()) {
+      if (loadRefusedBytes() || loadReadFailed() || loadNoMemory()) {
         loadRefusedClear();
         screenDirty = true;
         break;
@@ -953,8 +977,8 @@ static void dispatchEvent(const KeyEvent& event) {
         deleteSelectMode = true;
         screenDirty = true;
       } else if (doOpen && !onFile) {
-        createNewFile();
-        openTitleEdit("Untitled", UIState::TEXT_EDITOR);
+        if (createNewFile()) openTitleEdit("Untitled", UIState::TEXT_EDITOR);
+        else screenDirty = true;   // the list says there is no memory for it (loadNoMemory)
       } else if (doOpen && onFile) {
         // During a sync the note's own transfer goes first and it opens when that is done (cloud_service.h).
         FileInfo* files = getFileList();
@@ -997,12 +1021,13 @@ static void dispatchEvent(const KeyEvent& event) {
 
     case UIState::SETTINGS: {
       // Tabs (config.h): settingsSelection 0 is the tab strip, 1.. the open tab's rows. Up/Down move through the
-      // strip, the rows and the bar. Tab / Shift+Tab, a tap on a tab, or Left/Right (and Enter) on the strip change
-      // tab. On a value row the bar is Back / Prev / Next (Esc / Left / Right); Enter also steps forward.
+      // strip, the rows and the bar. Tab / Shift+Tab, a tap on a tab, or Left/Right on the strip change tab;
+      // Enter on the strip goes down into the tab. On a value row the bar is Back / Prev / Next (Esc / Left / Right); Enter also steps forward.
       auto showTab = [](int t, bool keepOnStrip) {
         settingsTab = (t + kSettingsTabCount) % kSettingsTabCount;
         settingsSelection = keepOnStrip ? 0 : 1;
         settingsForgetPending = false;
+        actionMenuSel = -1;
         uiBarFocus = -1;
         if (settingsTab == kSettingsTabWifi) wifiSavedRefresh();
         screenDirty = true;
@@ -1016,6 +1041,15 @@ static void dispatchEvent(const KeyEvent& event) {
         break;
       }
 
+      // A saved network's menu (button-only layout): use it first, or ask to forget it.
+      if (actionMenuSel >= 0) {
+        const int w = settingWifiIndex(settingsTab, settingsSelection - 1);
+        const int c = actionMenuKey(event.keyCode);
+        if (c == 0) wifiSavedPrefer(w);
+        else if (c == 1) settingsForgetPending = true;
+        break;
+      }
+
       const int rowCount = settingsTabRows(settingsTab);
       int act = -1;
       uint8_t key = event.keyCode;
@@ -1024,15 +1058,18 @@ static void dispatchEvent(const KeyEvent& event) {
         if (act < 0) { settingsForgetPending = false; break; }   // plain navigation
       }
 
-      // The tab strip: Prev / Next, Left / Right and Enter change tab.
+      // The tab strip: Prev / Next and Left / Right change tab; Enter moves down into the tab.
       if (settingsSelection <= 0 && uiBarFocus < 0) {
         if (act == 0 || (act < 0 && key == HID_KEY_ESCAPE)) {
           currentState = UIState::MAIN_MENU;
           screenDirty = true;
         } else if (act == 2 || (act < 0 && key == HID_KEY_LEFT)) {
           showTab(settingsTab - 1, true);
-        } else if (act == 3 || (act < 0 && (key == HID_KEY_RIGHT || key == HID_KEY_ENTER))) {
+        } else if (act == 3 || (act < 0 && key == HID_KEY_RIGHT)) {
           showTab(settingsTab + 1, true);
+        } else if (act < 0 && key == HID_KEY_ENTER && rowCount > 0) {
+          settingsSelection = 1;   // Enter selects the tab: down to its first setting
+          screenDirty = true;
         }
         break;
       }
@@ -1043,8 +1080,15 @@ static void dispatchEvent(const KeyEvent& event) {
       // A saved Wi-Fi network: Enter / Prefer makes it the one tried first; Forget (or Delete) asks, then removes it.
       if (kind == SettingKind::SavedWifi) {
         const int w = settingWifiIndex(settingsTab, row);
-        const bool forget = act == 3 || (act < 0 && (key == HID_KEY_DELETE || key == HID_KEY_BACKSPACE));
+        // Button-only layout: Select opens the network's menu, and confirms a Forget picked there.
+        const bool forget = act == 3 || (act < 0 && (key == HID_KEY_DELETE || key == HID_KEY_BACKSPACE)) ||
+                            (kClassicUi && wasForget && act < 0 && key == HID_KEY_ENTER);
         settingsForgetPending = false;
+        if (kClassicUi && !wasForget && act < 0 && key == HID_KEY_ENTER) {
+          actionMenuSel = 0;
+          screenDirty = true;
+          break;
+        }
         if (forget && wasForget) {
           wifiSavedForget(w);
           wifiSavedRefresh();
@@ -1174,10 +1218,22 @@ static void dispatchEvent(const KeyEvent& event) {
         break;
       }
 
-      // Bar: Back / Connect / Disconnect / Forget.
+      // Bar: Back / Connect / Disconnect / Forget. The button-only layout has no such bar: Select on a keyboard
+      // opens its menu (Connect or Disconnect / Forget / Cancel), and the pick is handled as the bar button would be.
       int act = -1;
       uint8_t key = event.keyCode;
-      if (barNav(event, pairedKeyboardSelection, count, act)) {
+      if (actionMenuSel >= 0) {
+        std::string addr, name; uint8_t addrType;
+        getPairedKeyboard(pairedKeyboardSelection, addr, name, addrType);
+        const bool thisOne = isKeyboardConnected() && getCurrentDeviceAddress() == addr;
+        const int c = actionMenuKey(event.keyCode);
+        if (c < 0) break;
+        key = c == 0 ? (thisOne ? HID_KEY_LEFT : HID_KEY_ENTER) : HID_KEY_D;
+      } else if (kClassicUi && key == HID_KEY_ENTER && count > 0 && uiBarFocus < 0) {
+        actionMenuSel = 0;
+        screenDirty = true;
+        break;
+      } else if (barNav(event, pairedKeyboardSelection, count, act)) {
         if (act < 0) break;
         key = barKey(act, HID_KEY_LEFT, HID_KEY_D);
       }

@@ -43,14 +43,15 @@ constexpr bool kOrientationLocked = false;
 constexpr Orientation kLockedOrientation = Orientation::PORTRAIT;
 #endif
 
-// Button-only devices (E1001, X4 Classic): the original v2.1 list look (small header, plain rows, compact button
-// strip) instead of the touch layout. The E1001 has no Back button: Up and Down together are Back there. The X4 Classic
-// has the X4's front row (Left, Right, Confirm, Back) and a side pair (Up, Down), and is held in any orientation.
+// Button-only devices (E1001, X4, X3, X4 Classic): the original v2.1 list look (small header, plain rows, compact
+// button strip) instead of the touch layout. The E1001 has no Back button: Up and Down together are Back there. The
+// X4, X3 and X4 Classic have the X4's front row (Left, Right, Confirm, Back) and a side pair (Up, Down), and are held
+// in any orientation.
 #if defined(FREEINK_DEVICE_E1001) && FREEINK_DEVICE_E1001
 constexpr bool kClassicUi = true;
 constexpr bool kUpDownIsBack = true;
 constexpr bool kFrontRowAndSidePair = false;
-#elif defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC
+#elif (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC) || (defined(FREEINK_DEVICE_X4) && FREEINK_DEVICE_X4)
 constexpr bool kClassicUi = true;
 constexpr bool kUpDownIsBack = false;
 constexpr bool kFrontRowAndSidePair = true;
@@ -58,6 +59,14 @@ constexpr bool kFrontRowAndSidePair = true;
 constexpr bool kClassicUi = false;
 constexpr bool kUpDownIsBack = false;
 constexpr bool kFrontRowAndSidePair = false;
+#endif
+
+// The C3 boards (X4, X3) are short of memory: Wi-Fi runs next to Bluetooth with the note buffers handed to it
+// (wifiRadioReady), and the cloud syncs only when the Sync screen is opened.
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+constexpr bool kRadioShared = true;
+#else
+constexpr bool kRadioShared = false;
 #endif
 
 // --- Writing Modes ---
@@ -117,8 +126,10 @@ static constexpr int MAX_LINES = (int)TEXT_BUFFER_SIZE + 1;
 // Undo history (edit_history.h): 1 MB in PSRAM, oldest steps dropped when full (work order 1.2).
 static constexpr size_t UNDO_HISTORY_SIZE = 1048576;
 #else
-static constexpr size_t TEXT_BUFFER_SIZE = 16384;
-static constexpr int MAX_LINES = 1024;
+// X4, X3: 32 KB, about 5,000 words (Josh, 2026-12-01; was 16 KB). Wi-Fi borrows it and gives it back (wifi_sync.h).
+// The line table grows as needed (4 bytes a line): a full note of short lines takes about 1,500.
+static constexpr size_t TEXT_BUFFER_SIZE = 32768;
+static constexpr int MAX_LINES = 4096;
 // The X4 has no PSRAM: a small history (about a hundred typed words), to be checked against its free heap.
 static constexpr size_t UNDO_HISTORY_SIZE = 4096;
 #endif
@@ -253,7 +264,14 @@ inline bool isAltGr(uint8_t mod) {
   #define DBG_PRINTLN(s)
   #define DBG_PRINT(s)
 #else
+  #if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+  // The chip's own USB port (X4, X3, X4 Pro, X4 Classic): with a cable in and nothing on the computer reading it,
+  // each print waited up to 100 ms for the computer, and the buttons lagged or did nothing (X4, 2026-12-20).
+  // No wait: what the computer does not take is dropped.
+  #define DBG_INIT()            do { Serial.begin(115200); Serial.setTxTimeoutMs(0); } while (0)
+  #else
   #define DBG_INIT()            Serial.begin(115200)
+  #endif
   #define DBG_PRINTF(fmt, ...)  Serial.printf(fmt, ##__VA_ARGS__)
   #define DBG_PRINTLN(s)        Serial.println(s)
   #define DBG_PRINT(s)          Serial.print(s)

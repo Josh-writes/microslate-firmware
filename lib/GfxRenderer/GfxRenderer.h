@@ -34,6 +34,7 @@ class GfxRenderer {
   RenderMode renderMode;
   Orientation orientation;
   bool fadingFix;
+  bool holdFrame = false;
   uint8_t* bwBufferChunks[BW_BUFFER_NUM_CHUNKS] = {nullptr};
   std::map<int, EpdFontFamily> fontMap;
   void renderChar(const EpdFontFamily& fontFamily, uint32_t cp, int* x, const int* y, bool pixelState,
@@ -73,6 +74,9 @@ class GfxRenderer {
 
   // Fading fix control
   void setFadingFix(const bool enabled) { fadingFix = enabled; }
+  // While held, displayBuffer() and beginRefresh() send nothing: a screen is drawn into the frame and something is
+  // added on top before it goes out (the restart box, main.cpp).
+  void setHoldFrame(const bool hold) { holdFrame = hold; }
 
   // Screen ops
   int getScreenWidth() const;

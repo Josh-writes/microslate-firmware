@@ -1,0 +1,35 @@
+name: Bug report
+description: Something in MicroSlate does not work as it should
+body:
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options:
+        - Seeed reTerminal Sticky
+        - Seeed reTerminal E1001
+        - Xteink X4 Pro
+        - Xteink X4 Classic
+        - Xteink X4 (original)
+        - Xteink X3
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MicroSlate version
+      description: The version you installed. For your own build, give the branch and commit.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead. Name your keyboard if it is about typing or pairing.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A photo or a serial log, if you have one. Remove Wi-Fi names and anything private first.

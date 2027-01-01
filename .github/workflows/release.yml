@@ -3,6 +3,11 @@ name: Build and Release
 # On a v* tag: builds the release firmware for each v3 device, attaches it to a GitHub release and copies the
 # browser-installer files to typeslate.com (tools/microslate/firmware/v3/). The Xteink X4 and X3 stay on v2.1 for
 # now, so this does not build them and does not touch the website's X4 download or the dual-boot image.
+#
+# A test build's tag (v3.0.6-rc1) makes a pre-release instead, and its installer files go to
+# tools/microslate/firmware/v3-rc/ (the test-build page, tools/microslate/beta/). Devices never see it: Check for
+# updates and Firmware update read releases/latest, which leaves pre-releases out, and the main installer keeps the
+# last release.
 
 on:
   push:
@@ -121,6 +126,8 @@ jobs:
           files: microslate-*-${{ github.ref_name }}.bin
           fail_on_unmatched_files: true
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
+          make_latest: ${{ !contains(github.ref_name, '-rc') }}
 
   website:
     needs: release
@@ -135,15 +142,16 @@ jobs:
       - name: Copy the installer files to typeslate.com
         env:
           WEBSITE_PAT: ${{ secrets.WEBSITE_PAT }}
+          FOLDER: ${{ contains(github.ref_name, '-rc') && 'v3-rc' || 'v3' }}
         run: |
           git clone --depth 1 https://x-access-token:${WEBSITE_PAT}@github.com/josh-websites/typeslate-website.git website
-          dest=website/tools/microslate/firmware/v3
+          dest=website/tools/microslate/firmware/$FOLDER
           rm -rf "$dest" && mkdir -p "$dest"
           cp -r web/* "$dest"/
           echo '{"version":"${{ github.ref_name }}"}' > "$dest"/version.json
           cd website
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add tools/microslate/firmware/v3
+          git add tools/microslate/firmware/$FOLDER
           git commit -m "MicroSlate ${{ github.ref_name }} installer files (Sticky, E1001, X4 Pro, X4 Classic)"
           git push

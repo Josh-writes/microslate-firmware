@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [sticky_release, xteink_x4pro, e1001_release, xteink_x4]
+        env: [sticky_release, xteink_x4pro, xteink_x4c, e1001_release, xteink_x4]
 
     steps:
       - uses: actions/checkout@v4

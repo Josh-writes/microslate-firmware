@@ -1,3 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 data/spell/*.dat binary
+*.sh text eol=lf

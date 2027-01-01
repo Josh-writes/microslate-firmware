@@ -14,8 +14,8 @@ reTerminal Sticky Firmware Playground, where Sticky owners can also flash it.
 | Seeed reTerminal E1001 | **v3**, this branch |
 | Xteink X4 Pro | **v3**, this branch. Tested on our own X4 Pro. X4 Pros come with different screens: see [Screen refresh](#screen-refresh). |
 | Xteink X4 Classic ("X4 v2") | **v3**, this branch. Confirmed working on hardware by a user. |
-| Xteink X4 (original) | **v2.1** (see below). A simplified v3 for it is coming. |
-| Xteink X3 | Not supported yet. The simplified v3 for the X4 will also cover the X3. |
+| Xteink X4 (original) | **v2.1** (see below). A simplified v3 is in development: [`dev/v3-lite`](https://github.com/Josh-writes/microslate-firmware/tree/dev/v3-lite). |
+| Xteink X3 | Not supported yet. [`dev/v3-lite`](https://github.com/Josh-writes/microslate-firmware/tree/dev/v3-lite) will also cover the X3. |
 
 > **Original Xteink X4? Use MicroSlate v2.1.** It is still available and supported:
 > - Install it from your browser at [typeslate.com/tools/microslate](https://typeslate.com/tools/microslate/#x4)
@@ -208,6 +208,13 @@ The readers come from MicroSlate's forks, changed only for dual boot:
 
 Take the SD card out only when the device is off, or on a menu with no save or sync running. If the card is pulled
 while you write, the note stays in memory and is saved when the card is back.
+
+## Contributing
+
+Help is welcome. Work on the next release happens in its own branch, now
+[`dev/3.0.7`](https://github.com/Josh-writes/microslate-firmware/tree/dev/3.0.7), and v3 for the original X4 and the X3 in
+[`dev/v3-lite`](https://github.com/Josh-writes/microslate-firmware/tree/dev/v3-lite). Send pull requests there, not to
+`main`. [CONTRIBUTING.md](CONTRIBUTING.md) has the details.
 
 ## Building from source
 

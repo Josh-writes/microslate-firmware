@@ -1,0 +1,26 @@
+name: Pull request branch
+
+# main only takes finished releases. A pull request against it fails here with a note on where to send it instead
+# (CONTRIBUTING.md, Branches). Release pull requests come from a dev/ branch of this repository and pass.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  target:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Right branch
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ "$SAME_REPO" = "true" ] && [ "${HEAD_REF#dev/}" != "$HEAD_REF" ]; then
+            exit 0
+          fi
+          echo "::error::Please change this pull request's base branch from main to the dev/ branch of the next release (Edit, next to the title), or to dev/v3-lite for work on the original X4 and the X3. See CONTRIBUTING.md."
+          exit 1

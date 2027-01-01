@@ -7,8 +7,8 @@
 
 namespace updrules {
 
-// "v3.0.6", "3.0.6" or "v2.0.0-ms3" as one comparable number (major, minor, patch, then the -msN build of a
-// reader release); 0 when the text is not a version.
+// "v3.0.6", "3.0.6", "v3.0.6-rc2" or "v2.0.0-ms3" as one comparable number (major, minor, patch, then a -rcN test
+// build, which comes before its release, or the -msN build of a reader release); 0 when the text is not a version.
 long long tagNumber(const char* tag);
 
 // The daily check, at the first wake of the day: due 20 hours after the last one (MicroSlate has no time zone, so

@@ -23,7 +23,14 @@ static void testTagNumber() {
   CHECK(tagNumber("v2.0.1-ms1") > tagNumber("v2.0.0-ms5"));
   CHECK(tagNumber("v2.0.0-ms1") > tagNumber("v2.0.0"));
   CHECK(tagNumber("v1.6.1-ms1") < tagNumber("v2.0.0-ms1"));
-  CHECK(tagNumber("v2.0.0-rc3") == tagNumber("v2.0.0"));   // anything else after the version is ignored
+  CHECK(tagNumber("v3.0.6-rc1") < tagNumber("v3.0.6"));    // a test build comes before its release
+  CHECK(tagNumber("v3.0.6-rc1") > tagNumber("v3.0.5"));
+  CHECK(tagNumber("v3.0.6-rc1") > tagNumber("v3.0.5-ms999"));
+  CHECK(tagNumber("v3.0.6-rc2") > tagNumber("v3.0.6-rc1"));
+  CHECK(tagNumber("v3.0.6-rc10") > tagNumber("v3.0.6-rc9"));
+  CHECK(tagNumber("v3.0.6-rc") < tagNumber("v3.0.6-rc1"));   // no number: the first
+  CHECK(tagNumber("v3.0.6-rc1") == tagNumber("3.0.6-rc1"));
+  CHECK(tagNumber("v2.0.0-beta") == tagNumber("v2.0.0"));     // anything else after the version is ignored
   CHECK(tagNumber("") == 0);
   CHECK(tagNumber(nullptr) == 0);
   CHECK(tagNumber("latest") == 0);
@@ -55,6 +62,9 @@ static void testFirmwareNewer() {
   CHECK(!firmwareNewer("3.0.4", "3.0.5"));
   CHECK(!firmwareNewer("", "3.0.5"));
   CHECK(!firmwareNewer("junk", "3.0.5"));
+  CHECK(firmwareNewer("3.0.6", "3.0.6-rc2"));    // a tester on the rc gets the release
+  CHECK(!firmwareNewer("3.0.5", "3.0.6-rc1"));   // the last release is older than the rc
+  CHECK(!firmwareNewer("3.0.6-rc1", "3.0.6"));
 }
 
 static void testReaderFitsScreen() {

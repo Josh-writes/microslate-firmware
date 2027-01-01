@@ -26,11 +26,19 @@ long long tagNumber(const char* tag) {
   if (*tag == 'v' || *tag == 'V') tag++;
   int a = 0, b = 0, c = 0, n = 0;
   if (sscanf(tag, "%d.%d.%d%n", &a, &b, &c, &n) < 3 || a < 0 || b < 0 || c < 0 || b > 999 || c > 999) return 0;
-  int ms = 0;
+  // After the version: -rcN (a test build, before its release: 0-999) or -msN (a reader build: release + N).
+  int stage = 1000;
   const char* rest = tag + n;
-  if (strncmp(rest, "-ms", 3) == 0 && sscanf(rest + 3, "%d", &ms) != 1) ms = 0;
-  if (ms < 0 || ms > 999) ms = 0;
-  return a * 1000000000LL + b * 1000000LL + c * 1000LL + ms;
+  if (strncmp(rest, "-rc", 3) == 0) {
+    int rc = 0;
+    if (sscanf(rest + 3, "%d", &rc) != 1 || rc < 0 || rc > 999) rc = 0;
+    stage = rc;
+  } else if (strncmp(rest, "-ms", 3) == 0) {
+    int ms = 0;
+    if (sscanf(rest + 3, "%d", &ms) != 1 || ms < 0 || ms > 999) ms = 0;
+    stage = 1000 + ms;
+  }
+  return ((a * 1000LL + b) * 1000LL + c) * 2000LL + stage;
 }
 
 bool checkDue(uint32_t now, uint32_t last, uint32_t failed) {
